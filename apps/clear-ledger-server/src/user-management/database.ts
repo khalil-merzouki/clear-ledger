@@ -1,0 +1,80 @@
+import { depositMigration } from '../deposit/migration'
+import { Pool, type QueryResultRow } from 'pg'
+import {
+  activeReceivingAccountMigration,
+  merchantConfigurationMigration,
+} from '../merchant-configuration/migration'
+import { userManagementMigration } from './migrations/0001-user-management'
+
+export interface IdentityQuery {
+  query<T extends QueryResultRow = QueryResultRow>(
+    sql: string,
+    parameters?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>
+}
+
+export interface IdentityClient extends IdentityQuery {
+  release(): void
+}
+export interface IdentityDatabase extends IdentityQuery {
+  connect(): Promise<IdentityClient>
+  end(): Promise<void>
+}
+
+export const DATABASE = Symbol('Identity and configuration database')
+const migrations = [
+  ['0001-user-management', userManagementMigration],
+  ['0002-merchant-configuration', merchantConfigurationMigration],
+  [
+    '0003-active-receiving-account-constraints',
+    activeReceivingAccountMigration,
+  ],
+  ['0004-deposit-management', depositMigration],
+] as const
+
+export const openIdentityDatabase = () =>
+  new Pool({
+    connectionString: process.env.DATABASE_URL,
+    connectionTimeoutMillis: 5000,
+  })
+
+export async function transaction<T>(
+  pool: IdentityDatabase,
+  operation: (db: IdentityClient) => Promise<T>,
+) {
+  const db = await pool.connect()
+  try {
+    await db.query('BEGIN')
+    const result = await operation(db)
+    await db.query('COMMIT')
+    return result
+  } catch (error) {
+    await db.query('ROLLBACK')
+    throw error
+  } finally {
+    db.release()
+  }
+}
+
+export async function migrateIdentity(pool: IdentityDatabase) {
+  await transaction(pool, async (db) => {
+    await db.query(
+      "SELECT pg_advisory_xact_lock(hashtext('clearledger-migrations'))",
+    )
+    await db.query(
+      'CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)',
+    )
+    for (const [version, migration] of migrations) {
+      const existing = await db.query(
+        'SELECT 1 FROM schema_migrations WHERE version = $1',
+        [version],
+      )
+      if (!existing.rowCount) {
+        await db.query(migration)
+        await db.query('INSERT INTO schema_migrations (version) VALUES ($1)', [
+          version,
+        ])
+      }
+    }
+  })
+}

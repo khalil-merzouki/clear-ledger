@@ -1,0 +1,126 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: clearledger
+      POSTGRES_USER: clearledger
+      POSTGRES_PASSWORD: clearledger_local
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'clearledger', '-d', 'clearledger']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory-policy',
+        'noeviction',
+      ]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - '127.0.0.1:8025:8025'
+
+  proof-storage:
+    image: chrislusf/seaweedfs:4.22
+    command: ['mini', '-dir=/data', '-ip.bind=0.0.0.0']
+    environment:
+      AWS_ACCESS_KEY_ID: clearledger_proofs
+      AWS_SECRET_ACCESS_KEY: clearledger_proofs_local
+      S3_BUCKET: clearledger-proofs
+    volumes:
+      - proof-data:/data
+
+  proof-scanner:
+    image: clamav/clamav-debian:1.5
+    volumes:
+      - scanner-data:/var/lib/clamav
+
+  server:
+    build:
+      context: .
+      target: server
+    environment:
+      HOST: 0.0.0.0
+      APP_ORIGIN: http://localhost:8080
+      SMTP_URL: smtp://mailpit:1025
+      DEPOSIT_SIMULATION: 'true'
+      PROOF_S3_ENDPOINT: http://proof-storage:8333
+      AWS_ACCESS_KEY_ID: clearledger_proofs
+      AWS_SECRET_ACCESS_KEY: clearledger_proofs_local
+      DATABASE_URL: postgresql://clearledger:clearledger_local@postgres:5432/clearledger
+      REDIS_HOST: redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      target: server
+    command: ['node', 'dist/worker.js']
+    environment:
+      REDIS_HOST: redis
+      DATABASE_URL: postgresql://clearledger:clearledger_local@postgres:5432/clearledger
+      PROOF_S3_ENDPOINT: http://proof-storage:8333
+      PROOF_SCANNER_HOST: proof-scanner
+      AWS_ACCESS_KEY_ID: clearledger_proofs
+      AWS_SECRET_ACCESS_KEY: clearledger_proofs_local
+      PROOF_AI_PROVIDER: ${PROOF_AI_PROVIDER:-simulator}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_PROOF_MODEL: ${OPENAI_PROOF_MODEL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      proof-storage:
+        condition: service_started
+      proof-scanner:
+        condition: service_started
+      redis:
+        condition: service_healthy
+
+  view:
+    build:
+      context: .
+      target: view
+    ports:
+      - '127.0.0.1:8080:80'
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  proof-data:
+  scanner-data:

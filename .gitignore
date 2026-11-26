@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.tanstack/
+.DS_Store
+.env
+.env.*
+!.env.example
+coverage/
+test-results/
+.test-build/

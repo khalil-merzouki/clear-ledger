@@ -1,0 +1,9 @@
+{
+  "all": true,
+  "src": ".test-build/src",
+  "include": [".test-build/src/**/*.js"],
+  "reporter": ["text", "html", "json-summary"],
+  "check-coverage": true,
+  "lines": 80,
+  "branches": 70
+}

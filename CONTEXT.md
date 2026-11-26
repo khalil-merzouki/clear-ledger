@@ -1,0 +1,59 @@
+# ClearLedger
+
+ClearLedger is the merchant backoffice for reviewing bank-transfer deposits and resolving exceptions.
+
+## Language
+
+**Deposit**  
+A merchant's request for a customer to pay an expected amount in a specified currency. It carries a transfer reference and receiving instructions.
+
+**Replacement deposit**  
+A separate deposit opened after an earlier deposit fails. The failed deposit retains its transfer reference, original payment instructions, and failure reason.
+
+**Customer reference**  
+An opaque merchant-assigned identifier that links a customer's deposits within that merchant. The merchant maintains the customer record.
+
+**Customer trust level**  
+The merchant's assessment of a customer, supplied for a specific deposit. ClearLedger uses the supplied value for routing and proof policy and records it with the deposit.
+
+**Payment proof**  
+Customer-submitted evidence about a transfer, such as a receipt. _Avoid_ bank receipt.
+
+**Pre-confirmation**  
+Provisional acceptance following eligible proof review, before bank reconciliation.
+
+**Bank receipt**  
+A record of an incoming bank transfer used for reconciliation. The MVP uses simulated receipts.
+
+**Reconciliation**  
+The process of matching a bank receipt to a deposit using its reference, receiving account, amount, and currency.
+
+**Claim**  
+A recovery case for a pre-confirmed deposit still unreconciled after the claim window. The deposit has the `to-claim` status.
+
+**Receiving account**  
+The merchant bank account selected for a deposit's payment instructions. _Avoid_ user account.
+
+**Currency default**  
+The receiving account selected when no active routing rule matches that currency. The first receiving account registered for a currency becomes its default.
+
+**Enabled currency**  
+A currency the merchant has explicitly opened to new deposits. It has an active currency default.
+
+**Routing rule**  
+A merchant instruction to select a receiving account for one currency when its amount or trust conditions match. Rules with both conditions require both to match. Inactive rules stay available for reactivation.
+
+**Merchant**  
+A business that uses ClearLedger to manage its own deposits, team, and receiving accounts. Its records and permissions form one tenant boundary.
+
+**Merchant user**  
+A person invited to one merchant with one role. A merchant user can be pending, active, or disabled. _Avoid_ customer.
+
+**Activation invitation**  
+A time-limited invitation to a pending merchant user to set their initial password and activate their account. A replacement invitation supersedes the previous invitation.
+
+**Active administrator**  
+An active merchant user with the admin role. Each provisioned merchant must retain at least one active administrator once its first administrator activates.
+
+**Fresh verification**  
+Proof that the signed-in user approved one specific sensitive operation. It expires and is single-use. _Avoid_ sign-in code when referring to verification of a sensitive operation.

@@ -1,0 +1,1861 @@
+import { firstValueFrom } from 'rxjs'
+import {
+  DepositOperationsController,
+  MerchantDepositController,
+} from '../src/deposit/controllers'
+import { MerchantCredentials } from '../src/deposit/credentials'
+import { DepositService } from '../src/deposit/deposit.service'
+import { ProofService } from '../src/deposit/proofs'
+import {
+  ReconciliationService,
+  classifyReceipt,
+} from '../src/deposit/reconciliation'
+import {
+  defaultPolicy,
+  type DepositPolicy,
+  type SensitiveChange,
+} from '../src/deposit/schemas'
+import { depositById, type ReceiptRow } from '../src/deposit/store'
+import { dispatchDepositJobs, handleDepositJob } from '../src/deposit/worker'
+import { assessProof } from '../src/deposit/proof-assessment'
+import { depositMigration } from '../src/deposit/migration'
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  sign,
+} from 'node:crypto'
+import { PGlite } from '@electric-sql/pglite'
+import { expect, test } from '@playwright/test'
+import { isoCBOR } from '@simplewebauthn/server/helpers'
+import type { QueryResultRow } from 'pg'
+import {
+  migrateIdentity,
+  type IdentityDatabase,
+} from '../src/user-management/database'
+import { IdentityController } from '../src/user-management/identity.controller'
+import { IdentityService } from '../src/user-management/identity.service'
+import { ConfigurationController } from '../src/merchant-configuration/configuration.controller'
+import { ConfigurationService } from '../src/merchant-configuration/configuration.service'
+import { configurationChangeSchema } from '../src/merchant-configuration/schemas'
+import type { z } from 'zod'
+import {
+  activeReceivingAccountMigration,
+  merchantConfigurationMigration,
+} from '../src/merchant-configuration/migration'
+import { userManagementMigration } from '../src/user-management/migrations/0001-user-management'
+import { provisionFirstAdmin } from '../src/user-management/provision'
+import type { Operation } from '../src/user-management/schemas'
+import {
+  authConfiguration,
+  digest,
+  equalDigest,
+  token,
+} from '../src/user-management/security'
+
+const origin = 'http://localhost:8080'
+const email = 'owner@merchant.example'
+const staffEmail = 'agent@merchant.example'
+const otherEmail = 'owner@second.example'
+const password = 'solstice route paperclip'
+const nextPassword = 'frosted paper and string'
+const request = { headers: { origin }, ip: 'test-client' }
+const merchant = { slug: 'merchant', name: 'First merchant' }
+let service: IdentityService
+let controller: IdentityController
+let db: IdentityDatabase
+let links: { kind: string; email: string; raw: string }[]
+let codes: { kind: string; email: string; code: string }[]
+let linkDelivery: 'sent' | 'retry'
+
+function inboxLink(kind: string, recipient: string) {
+  const message = [...links]
+    .reverse()
+    .find((entry) => entry.kind === kind && entry.email === recipient)
+  if (!message) throw new Error('Missing link for ' + recipient)
+  return message.raw
+}
+
+function inboxCode(kind: string, recipient: string) {
+  const message = [...codes]
+    .reverse()
+    .find((entry) => entry.kind === kind && entry.email === recipient)
+  if (!message) throw new Error('Missing code for ' + recipient)
+  return message.code
+}
+
+function cookieJar() {
+  let value = ''
+  return {
+    request: () => ({
+      ...request,
+      headers: { origin, cookie: 'other=1; clearledger_session=' + value },
+    }),
+    token: () => value,
+    response: {
+      cookie(
+        name: string,
+        token: string,
+        options: { httpOnly: boolean; sameSite: string },
+      ) {
+        expect(name).toBe('clearledger_session')
+        expect(options).toMatchObject({ httpOnly: true, sameSite: 'strict' })
+        value = token
+      },
+      clearCookie() {
+        value = ''
+      },
+    },
+  }
+}
+
+async function signIn(recipient = email, secret = password) {
+  const { id } = await controller.startPassword(request, {
+    email: recipient,
+    password: secret,
+  })
+  const session = cookieJar()
+  await controller.verifyLogin(request, session.response, {
+    id,
+    code: inboxCode('login', recipient),
+  })
+  return session
+}
+
+async function grant(
+  session: ReturnType<typeof cookieJar>,
+  operation:
+    | Exclude<Operation, { kind: 'merchant-configuration' }>
+    | { kind: 'merchant-configuration'; change: ConfigurationInput },
+  recipient = email,
+) {
+  const { id } = await controller.step(session.request(), {
+    operation,
+    method: 'email',
+  })
+  return (
+    await controller.verifyStepEmail(session.request(), {
+      id,
+      code: inboxCode('step', recipient),
+    })
+  ).grant
+}
+
+test.beforeEach(async () => {
+  const engine = new PGlite()
+  const query: IdentityDatabase['query'] = async <T extends QueryResultRow>(
+    sql: string,
+    args?: unknown[],
+  ) => {
+    if (
+      sql === userManagementMigration ||
+      sql === merchantConfigurationMigration ||
+      sql === activeReceivingAccountMigration ||
+      sql === depositMigration
+    ) {
+      await engine.exec(sql)
+      return { rows: [], rowCount: 0 }
+    }
+    const result = await engine.query<T>(sql, args)
+    return {
+      rows: result.rows,
+      rowCount: result.rows.length || result.affectedRows || 0,
+    }
+  }
+  db = {
+    query,
+    connect: async () => ({ query, release() {} }),
+    end: () => engine.close(),
+  }
+  links = []
+  codes = []
+  linkDelivery = 'sent'
+  service = new IdentityService(db, {
+    async link(kind, email, raw) {
+      links.push({ kind, email, raw })
+      return linkDelivery
+    },
+    async code(kind, email, code) {
+      codes.push({ kind, email, code })
+      return 'sent'
+    },
+  })
+  controller = new IdentityController(service)
+  await service.onModuleInit()
+})
+
+test.afterEach(async () => service.onModuleDestroy())
+
+test('invitation, activation, password and code sign-in, expiry and sign-out', async () => {
+  await migrateIdentity(db)
+  const first = await provisionFirstAdmin(db, merchant, email)
+  const replacement = await provisionFirstAdmin(db, merchant, email)
+  expect(first?.raw).not.toEqual(replacement?.raw)
+  await expect(
+    controller.activate(request, { token: first?.raw, password }),
+  ).rejects.toThrow()
+  await expect(
+    controller.activate(request, {
+      token: replacement?.raw,
+      password: 'short',
+    }),
+  ).rejects.toThrow()
+  await expect(
+    controller.activate(
+      { headers: { origin: 'https://untrusted.example' } },
+      { token: replacement?.raw, password },
+    ),
+  ).rejects.toThrow('Untrusted request origin')
+  await controller.activate(request, { token: replacement?.raw, password })
+  await expect(
+    controller.activate(request, { token: replacement?.raw, password }),
+  ).rejects.toThrow()
+  expect(await provisionFirstAdmin(db, merchant, email)).toBeNull()
+  await expect(provisionFirstAdmin(db, merchant, otherEmail)).rejects.toThrow()
+  await expect(
+    provisionFirstAdmin(db, { ...merchant, slug: 'other' }, email),
+  ).rejects.toThrow()
+
+  const decoy = await controller.startPassword(request, {
+    email: 'unknown@merchant.example',
+    password,
+  })
+  await expect(
+    controller.verifyLogin(request, cookieJar().response, {
+      id: decoy.id,
+      code: '123456',
+    }),
+  ).rejects.toThrow()
+  expect(await controller.resendLogin(request, { id: randomUUID() })).toEqual({
+    accepted: true,
+  })
+  const { id } = await controller.startPassword(request, {
+    email: email.toUpperCase(),
+    password,
+  })
+  const previous = inboxCode('login', email)
+  await controller.resendLogin(request, { id })
+  expect(codes).toHaveLength(1)
+  await db.query(
+    "UPDATE auth_challenges SET issued_at = now() - interval '61 seconds' WHERE id = $1",
+    [id],
+  )
+  await controller.resendLogin(request, { id })
+  expect(codes).toHaveLength(2)
+  const code = inboxCode('login', email)
+  const invalid =
+    code === previous ? (code === '123456' ? '123457' : '123456') : previous
+  const session = cookieJar()
+  await expect(
+    controller.verifyLogin(request, session.response, { id, code: invalid }),
+  ).rejects.toThrow()
+  await controller.verifyLogin(request, session.response, { id, code })
+  await expect(
+    controller.verifyLogin(request, session.response, { id, code }),
+  ).rejects.toThrow()
+  expect(await controller.current(session.request())).toMatchObject({
+    email,
+    role: 'admin',
+  })
+  const idle = await signIn()
+  await db.query(
+    "UPDATE user_sessions SET last_seen_at = now() - interval '16 minutes' WHERE digest = $1",
+    [digest(idle.token())],
+  )
+  await expect(controller.current(idle.request())).rejects.toThrow()
+  const old = await signIn()
+  await db.query(
+    "UPDATE user_sessions SET created_at = now() - interval '9 hours' WHERE digest = $1",
+    [digest(old.token())],
+  )
+  await expect(controller.current(old.request())).rejects.toThrow()
+  const saved = session.request()
+  await controller.logout(saved, session.response)
+  expect(session.token()).toBe('')
+  await expect(controller.current(saved)).rejects.toThrow()
+  await controller.logout(request, session.response)
+  await expect(controller.current(request)).rejects.toThrow()
+
+  const locked = await controller.startPassword(request, { email, password })
+  const validCode = inboxCode('login', email)
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await expect(
+      controller.verifyLogin(request, session.response, {
+        id: locked.id,
+        code: validCode === '123456' ? '123457' : '123456',
+      }),
+    ).rejects.toThrow()
+  }
+  await expect(
+    controller.verifyLogin(request, session.response, {
+      id: locked.id,
+      code: validCode,
+    }),
+  ).rejects.toThrow()
+})
+
+test('admin operations are tenant and operation scoped and preserve the last active admin', async () => {
+  const owner = await provisionFirstAdmin(db, merchant, email)
+  await controller.activate(request, { token: owner?.raw, password })
+  const other = await provisionFirstAdmin(
+    db,
+    { slug: 'second', name: 'Second merchant' },
+    otherEmail,
+  )
+  await controller.activate(request, { token: other?.raw, password })
+  const admin = await signIn()
+  const foreign = await signIn(otherEmail)
+  const [ownerUser] = await controller.users(admin.request())
+  const [foreignUser] = await controller.users(foreign.request())
+  await expect(
+    controller.step(admin.request(), {
+      operation: { kind: 'disable-user', userId: foreignUser.id },
+      method: 'email',
+    }),
+  ).rejects.toThrow()
+  await expect(
+    controller.resendInvitation(admin.request(), foreignUser.id),
+  ).rejects.toThrow()
+
+  linkDelivery = 'retry'
+  const invited = await controller.invite(admin.request(), {
+    email: staffEmail,
+    role: 'agent',
+  })
+  expect(invited.delivery).toBe('retry')
+  const obsolete = inboxLink('activation', staffEmail)
+  await expect(
+    controller.invite(admin.request(), { email: staffEmail, role: 'agent' }),
+  ).rejects.toThrow()
+  linkDelivery = 'sent'
+  expect(
+    await controller.resendInvitation(admin.request(), invited.user.id),
+  ).toEqual({ delivery: 'sent' })
+  await expect(
+    controller.activate(request, { token: obsolete, password }),
+  ).rejects.toThrow()
+  await controller.requestReset(request, { email: staffEmail })
+  expect(links.filter((link) => link.kind === 'reset')).toHaveLength(0)
+  await controller.activate(request, {
+    token: inboxLink('activation', staffEmail),
+    password,
+  })
+  const staff = await signIn(staffEmail)
+  await expect(controller.users(staff.request())).rejects.toThrow()
+  await expect(
+    controller.invite(staff.request(), { email: otherEmail, role: 'agent' }),
+  ).rejects.toThrow()
+  await expect(
+    controller.step(staff.request(), {
+      operation: { kind: 'invite-admin', email: otherEmail },
+      method: 'email',
+    }),
+  ).rejects.toThrow()
+  await expect(
+    controller.resendInvitation(admin.request(), invited.user.id),
+  ).rejects.toThrow()
+
+  const promote = {
+    kind: 'change-role',
+    userId: invited.user.id,
+    role: 'supervisor',
+  } as const
+  const promoteGrant = await grant(admin, promote)
+  await expect(
+    controller.role(foreign.request(), invited.user.id, {
+      grant: promoteGrant,
+      role: 'supervisor',
+    }),
+  ).rejects.toThrow()
+  await expect(
+    controller.role(admin.request(), invited.user.id, {
+      grant: promoteGrant,
+      role: 'admin',
+    }),
+  ).rejects.toThrow()
+  await expect(
+    controller.role(admin.request(), invited.user.id, {
+      grant: promoteGrant,
+      role: 'supervisor',
+    }),
+  ).resolves.toMatchObject({ role: 'supervisor' })
+  await expect(
+    controller.role(admin.request(), invited.user.id, {
+      grant: promoteGrant,
+      role: 'supervisor',
+    }),
+  ).rejects.toThrow()
+  expect(await controller.current(staff.request())).toMatchObject({
+    role: 'supervisor',
+  })
+
+  const keep = await grant(admin, {
+    kind: 'change-role',
+    userId: ownerUser.id,
+    role: 'agent',
+  })
+  await expect(
+    controller.role(admin.request(), ownerUser.id, {
+      grant: keep,
+      role: 'agent',
+    }),
+  ).rejects.toThrow('active administrator')
+  const keepEnabled = await grant(admin, {
+    kind: 'disable-user',
+    userId: ownerUser.id,
+  })
+  await expect(
+    controller.status(admin.request(), ownerUser.id, {
+      grant: keepEnabled,
+      status: 'disabled',
+    }),
+  ).rejects.toThrow('active administrator')
+  const disable = await grant(admin, {
+    kind: 'disable-user',
+    userId: invited.user.id,
+  })
+  await controller.status(admin.request(), invited.user.id, {
+    grant: disable,
+    status: 'disabled',
+  })
+  await expect(controller.current(staff.request())).rejects.toThrow()
+  await expect(
+    controller.status(admin.request(), invited.user.id, {
+      grant: disable,
+      status: 'disabled',
+    }),
+  ).rejects.toThrow()
+  const reactivate = await grant(admin, {
+    kind: 'reactivate-user',
+    userId: invited.user.id,
+  })
+  await controller.status(admin.request(), invited.user.id, {
+    grant: reactivate,
+    status: 'active',
+  })
+  await signIn(staffEmail)
+  const reset = await grant(admin, {
+    kind: 'reset-user',
+    userId: invited.user.id,
+  })
+  await controller.adminReset(admin.request(), invited.user.id, {
+    grant: reset,
+  })
+  await controller.reset(request, cookieJar().response, {
+    token: inboxLink('reset', staffEmail),
+    password: nextPassword,
+  })
+  await signIn(staffEmail, nextPassword)
+  const adminEmail = 'backup@merchant.example'
+  const adminInvite = { kind: 'invite-admin', email: adminEmail } as const
+  await expect(
+    controller.invite(admin.request(), { email: adminEmail, role: 'admin' }),
+  ).rejects.toThrow()
+  const adminGrant = await grant(admin, adminInvite)
+  await controller.invite(admin.request(), {
+    email: adminEmail,
+    role: 'admin',
+    grant: adminGrant,
+  })
+  expect(await controller.users(admin.request())).toHaveLength(3)
+  expect(await controller.users(foreign.request())).toHaveLength(1)
+})
+
+test('fresh verification can be resent or withdrawn and password change rotates sessions', async () => {
+  const link = await provisionFirstAdmin(db, merchant, email)
+  await controller.activate(request, { token: link?.raw, password })
+  const session = await signIn()
+  const another = await signIn()
+  const operation = { kind: 'change-password' } as const
+  const challenge = await controller.step(session.request(), {
+    operation,
+    method: 'email',
+  })
+  await expect(
+    controller.verifyStepEmail(another.request(), {
+      id: challenge.id,
+      code: inboxCode('step', email),
+    }),
+  ).rejects.toThrow()
+  expect(
+    await controller.resendStep(session.request(), { id: challenge.id }),
+  ).toEqual({ delivery: 'retry' })
+  await db.query(
+    "UPDATE auth_challenges SET issued_at = now() - interval '1 minute' WHERE id = $1",
+    [challenge.id],
+  )
+  expect(
+    await controller.resendStep(session.request(), { id: challenge.id }),
+  ).toEqual({ delivery: 'sent' })
+  await controller.cancelStep(session.request(), { id: challenge.id })
+  await expect(
+    controller.verifyStepEmail(session.request(), {
+      id: challenge.id,
+      code: inboxCode('step', email),
+    }),
+  ).rejects.toThrow()
+  const withdrawn = await grant(session, operation)
+  await controller.cancelStep(session.request(), { grant: withdrawn })
+  await expect(
+    controller.changePassword(session.request(), session.response, {
+      grant: withdrawn,
+      password: nextPassword,
+    }),
+  ).rejects.toThrow()
+  const allowed = await grant(session, operation)
+  const before = session.request()
+  await controller.changePassword(before, session.response, {
+    grant: allowed,
+    password: nextPassword,
+  })
+  await expect(controller.current(before)).rejects.toThrow()
+  await expect(controller.current(another.request())).rejects.toThrow()
+  await controller.current(session.request())
+  await controller.requestReset(request, { email })
+  const reset = inboxLink('reset', email)
+  await db.query(
+    "UPDATE user_links SET expires_at = now() - interval '1 second' WHERE digest = $1",
+    [digest(reset)],
+  )
+  await expect(
+    controller.reset(request, session.response, { token: reset, password }),
+  ).rejects.toThrow()
+  expect(
+    authConfiguration({
+      APP_ORIGIN: 'https://merchant.example',
+      AUTH_CODE_SECRET: 'x'.repeat(32),
+    }),
+  ).toMatchObject({ rpId: 'merchant.example', secure: true })
+  expect(() =>
+    authConfiguration({ APP_ORIGIN: 'https://merchant.example' }),
+  ).toThrow()
+  expect(equalDigest('00', '0011')).toBe(false)
+})
+
+function authenticator() {
+  const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const jwk = key.publicKey.export({ format: 'jwk' })
+  const cred = randomBytes(32)
+  const id = cred.toString('base64url')
+  const base = { id, rawId: id, type: 'public-key', clientExtensionResults: {} }
+  const hash = (value: string | Buffer) =>
+    createHash('sha256').update(value).digest()
+  const rp = hash('localhost')
+  const client = (type: string, challenge: string, clientOrigin = origin) =>
+    Buffer.from(
+      JSON.stringify({
+        type,
+        challenge,
+        origin: clientOrigin,
+        crossOrigin: false,
+      }),
+    )
+  return {
+    id,
+    registration(challenge: string, clientOrigin = origin) {
+      const cose = isoCBOR.encode(
+        new Map<number, number | Uint8Array>([
+          [1, 2],
+          [3, -7],
+          [-1, 1],
+          [-2, new Uint8Array(Buffer.from(jwk.x ?? '', 'base64url'))],
+          [-3, new Uint8Array(Buffer.from(jwk.y ?? '', 'base64url'))],
+        ]),
+      )
+      const authData = new Uint8Array(
+        Buffer.concat([
+          rp,
+          Buffer.of(0x45),
+          Buffer.alloc(20),
+          Buffer.of(0, cred.length),
+          cred,
+          cose,
+        ]),
+      )
+      const attestation = isoCBOR.encode(
+        new Map<string, string | Uint8Array | Map<string, never>>([
+          ['fmt', 'none'],
+          ['authData', authData],
+          ['attStmt', new Map<string, never>()],
+        ]),
+      )
+      return {
+        ...base,
+        response: {
+          clientDataJSON: client(
+            'webauthn.create',
+            challenge,
+            clientOrigin,
+          ).toString('base64url'),
+          attestationObject: Buffer.from(attestation).toString('base64url'),
+          transports: ['internal'],
+        },
+      }
+    },
+    assertion(challenge: string, counter: number) {
+      const clientData = client('webauthn.get', challenge)
+      const count = Buffer.alloc(4)
+      count.writeUInt32BE(counter)
+      const data = Buffer.concat([rp, Buffer.of(5), count])
+      return {
+        ...base,
+        response: {
+          clientDataJSON: clientData.toString('base64url'),
+          authenticatorData: data.toString('base64url'),
+          signature: sign(
+            'sha256',
+            Buffer.concat([data, hash(clientData)]),
+            key.privateKey,
+          ).toString('base64url'),
+        },
+      }
+    },
+  }
+}
+
+test('email-first passkeys are verified against the selected account and revoked by reset', async () => {
+  const link = await provisionFirstAdmin(db, merchant, email)
+  await controller.activate(request, { token: link?.raw, password })
+  const session = await signIn()
+  const key = authenticator()
+  const label = 'Notebook'
+  const operation = { kind: 'add-passkey', label } as const
+  await expect(
+    controller.registerOptions(session.request(), { label, grant: token() }),
+  ).rejects.toThrow()
+  const setup = await grant(session, operation)
+  const options = await controller.registerOptions(session.request(), {
+    label,
+    grant: setup,
+  })
+  expect(options.options.rp.id).toBe('localhost')
+  const enrollment = { id: options.id, label, grant: setup }
+  await expect(
+    controller.register(session.request(), {
+      ...enrollment,
+      credential: key.registration(
+        options.options.challenge,
+        'https://unexpected.example',
+      ),
+    }),
+  ).rejects.toThrow('could not be registered')
+  await expect(
+    controller.register(session.request(), {
+      ...enrollment,
+      credential: key.registration(options.options.challenge),
+    }),
+  ).resolves.toMatchObject({ label, id: key.id })
+  await expect(
+    controller.register(session.request(), {
+      ...enrollment,
+      credential: key.registration(options.options.challenge),
+    }),
+  ).rejects.toThrow()
+  expect(await controller.listPasskeys(session.request())).toHaveLength(1)
+
+  const unknown = await controller.startPasskey(request, {
+    email: 'missing@merchant.example',
+  })
+  const login = await controller.startPasskey(request, { email })
+  expect(unknown.options.allowCredentials).toEqual(
+    login.options.allowCredentials,
+  )
+  const signed = cookieJar()
+  await expect(
+    controller.verifyPasskey(request, signed.response, {
+      id: unknown.id,
+      credential: key.assertion(unknown.options.challenge, 1),
+    }),
+  ).rejects.toThrow()
+  await controller.verifyPasskey(request, signed.response, {
+    id: login.id,
+    credential: key.assertion(login.options.challenge, 1),
+  })
+  expect(await controller.current(signed.request())).toMatchObject({ email })
+  const step = await controller.step(signed.request(), {
+    operation: { kind: 'change-password' },
+    method: 'passkey',
+  })
+  if (!('options' in step)) throw new Error('Missing passkey challenge')
+  const passwordChange = await controller.verifyStepPasskey(signed.request(), {
+    id: step.id,
+    credential: key.assertion(step.options.challenge, 2),
+  })
+  await controller.changePassword(signed.request(), signed.response, {
+    grant: passwordChange.grant,
+    password: nextPassword,
+  })
+  expect(await controller.listPasskeys(signed.request())).toHaveLength(1)
+  const removal = await grant(signed, {
+    kind: 'remove-passkey',
+    credentialId: key.id,
+  })
+  await controller.removePasskey(signed.request(), key.id, { grant: removal })
+  expect(await controller.listPasskeys(signed.request())).toHaveLength(0)
+  const enrollAgain = await grant(signed, operation)
+  const again = await controller.registerOptions(signed.request(), {
+    label,
+    grant: enrollAgain,
+  })
+  await controller.register(signed.request(), {
+    id: again.id,
+    grant: enrollAgain,
+    label,
+    credential: key.registration(again.options.challenge),
+  })
+  await controller.requestReset(request, { email })
+  const before = signed.request()
+  await controller.reset(request, signed.response, {
+    token: inboxLink('reset', email),
+    password,
+  })
+  await expect(controller.current(before)).rejects.toThrow()
+  const recovered = await signIn()
+  expect(await controller.listPasskeys(recovered.request())).toHaveLength(0)
+})
+
+type ConfigurationInput = z.input<typeof configurationChangeSchema>
+type ChangeForTest<T = ConfigurationInput> = T extends { revision: number }
+  ? Omit<T, 'revision' | 'currency'>
+  : never
+
+function openConfiguration() {
+  return new ConfigurationController(new ConfigurationService(db), service)
+}
+
+async function activateOwner() {
+  const link = await provisionFirstAdmin(db, merchant, email)
+  await controller.activate(request, { token: link?.raw, password })
+  return signIn()
+}
+
+const firstBank = {
+  iban: 'nl91 abna 0417 1643 00',
+  bic: 'abna nl 2a',
+  label: 'Main account',
+}
+const secondBank = {
+  iban: 'GB82WEST12345698765432',
+  bic: 'WESTGB22',
+  label: 'Routing account',
+}
+
+test('verifies, persists, and evaluates merchant configuration changes in priority order', async () => {
+  const admin = await activateOwner()
+  const configuration = openConfiguration()
+  const session = admin.request()
+  const initial = await configuration.list(session)
+  expect(initial.map(({ currency, enabled }) => [currency, enabled])).toEqual([
+    ['USD', false],
+    ['EUR', false],
+    ['CHF', false],
+    ['GBP', false],
+  ])
+  let current = initial[1]
+  const apply = async (details: ChangeForTest, rejectWith?: string) => {
+    const change: ConfigurationInput = {
+      currency: 'EUR',
+      revision: current.revision,
+      ...details,
+    }
+    const proof = await grant(admin, { kind: 'merchant-configuration', change })
+    const body = { change, grant: proof }
+    const actions = {
+      'currency-status': () =>
+        configuration.currencyStatus(session, 'EUR', body),
+      'add-account': () => configuration.addAccount(session, 'EUR', body),
+      'set-default': () => configuration.setDefault(session, 'EUR', body),
+      'relabel-account': () =>
+        configuration.updateAccount(
+          session,
+          'EUR',
+          'accountId' in change ? change.accountId : '',
+          body,
+        ),
+      'account-status': () =>
+        configuration.updateAccount(
+          session,
+          'EUR',
+          'accountId' in change ? change.accountId : '',
+          body,
+        ),
+      'add-rule': () => configuration.addRule(session, 'EUR', body),
+      'edit-rule': () =>
+        configuration.updateRule(
+          session,
+          'EUR',
+          'ruleId' in change ? change.ruleId : '',
+          body,
+        ),
+      'rule-status': () =>
+        configuration.updateRule(
+          session,
+          'EUR',
+          'ruleId' in change ? change.ruleId : '',
+          body,
+        ),
+      'rule-order': () => configuration.reorderRules(session, 'EUR', body),
+    }
+    if (rejectWith)
+      await expect(actions[change.kind]()).rejects.toThrow(rejectWith)
+    else current = await actions[change.kind]()
+  }
+
+  expect(
+    await configuration.testRouting(session, {
+      currency: 'EUR',
+      amount: '100',
+    }),
+  ).toEqual({ kind: 'currency-disabled' })
+  await apply(
+    { kind: 'currency-status', enabled: true },
+    'active receiving account',
+  )
+  await apply({ kind: 'add-account', ...firstBank })
+  const main = current.accounts[0]
+  expect(main).toMatchObject({
+    iban: 'NL91ABNA0417164300',
+    bic: 'ABNANL2A',
+    active: true,
+  })
+  expect(current).toMatchObject({
+    defaultAccountId: main.id,
+    enabled: false,
+    revision: 1,
+  })
+  await apply({ kind: 'add-account', ...firstBank }, 'already registered')
+  await apply({ kind: 'add-account', ...secondBank })
+  const target = current.accounts.find(({ id }) => id !== main.id)!
+  await apply({
+    kind: 'relabel-account',
+    accountId: main.id,
+    label: 'Updated label',
+  })
+  await apply({
+    kind: 'add-rule',
+    accountId: target.id,
+    conditions: { minAmount: '100.00', maxAmount: '500', trust: 'high' },
+  })
+  const firstRule = current.rules[0]
+  expect(firstRule).toMatchObject({
+    active: false,
+    priority: 1,
+    minMinor: 10000,
+    maxMinor: 50000,
+  })
+  await apply({ kind: 'rule-status', ruleId: firstRule.id, active: true })
+  await apply({
+    kind: 'add-rule',
+    accountId: main.id,
+    conditions: { minAmount: '100', maxAmount: null, trust: null },
+  })
+  const secondRule = current.rules[1]
+  await apply({ kind: 'rule-status', ruleId: secondRule.id, active: true })
+  await apply({ kind: 'currency-status', enabled: true })
+  await expect(
+    db.query('UPDATE receiving_accounts SET active = false WHERE id = $1', [
+      target.id,
+    ]),
+  ).rejects.toThrow('routing_rule_target_is_active')
+  await expect(
+    db.query(
+      'UPDATE merchant_currencies SET default_account_id = $1 WHERE currency = $2',
+      [randomUUID(), 'EUR'],
+    ),
+  ).rejects.toThrow('foreign key constraint')
+  for (const amount of ['100', '500.00']) {
+    expect(
+      await configuration.testRouting(session, {
+        currency: 'EUR',
+        amount,
+        trust: 'high',
+      }),
+    ).toMatchObject({
+      kind: 'rule',
+      ruleId: firstRule.id,
+      priority: 1,
+      account: { id: target.id },
+    })
+  }
+  for (const trust of [undefined, 'unknown', 'low']) {
+    expect(
+      await configuration.testRouting(session, {
+        currency: 'EUR',
+        amount: '100',
+        trust,
+      }),
+    ).toMatchObject({
+      kind: 'rule',
+      ruleId: secondRule.id,
+    })
+  }
+  expect(
+    await configuration.testRouting(session, {
+      currency: 'EUR',
+      amount: '99.99',
+      trust: 'high',
+    }),
+  ).toMatchObject({
+    kind: 'default',
+    account: { id: main.id, label: 'Updated label' },
+  })
+  await apply({ kind: 'rule-order', ruleIds: [secondRule.id] }, 'every rule')
+  await apply({ kind: 'rule-order', ruleIds: [secondRule.id, firstRule.id] })
+  expect(
+    await configuration.testRouting(session, {
+      currency: 'EUR',
+      amount: '100',
+      trust: 'high',
+    }),
+  ).toMatchObject({
+    kind: 'rule',
+    ruleId: secondRule.id,
+    priority: 1,
+  })
+  await apply({
+    kind: 'edit-rule',
+    ruleId: secondRule.id,
+    conditions: { minAmount: null, maxAmount: '50', trust: null },
+  })
+  expect(
+    await configuration.testRouting(session, {
+      currency: 'EUR',
+      amount: '100',
+      trust: 'high',
+    }),
+  ).toMatchObject({ ruleId: firstRule.id, priority: 2 })
+  await db.query(
+    "UPDATE auth_rate_limits SET expires_at = now() - interval '1 second'",
+  )
+  await apply(
+    { kind: 'account-status', accountId: target.id, active: false },
+    'Deactivate the routing rules',
+  )
+  await apply({ kind: 'rule-status', ruleId: firstRule.id, active: false })
+  await apply({ kind: 'account-status', accountId: target.id, active: false })
+  await apply(
+    { kind: 'rule-status', ruleId: firstRule.id, active: true },
+    'active receiving account',
+  )
+  await apply(
+    { kind: 'set-default', accountId: target.id },
+    'active receiving account',
+  )
+  await apply({ kind: 'rule-status', ruleId: secondRule.id, active: false })
+  await apply(
+    { kind: 'account-status', accountId: main.id, active: false },
+    'Choose another default',
+  )
+  await apply({ kind: 'account-status', accountId: target.id, active: true })
+  await apply({ kind: 'set-default', accountId: target.id })
+  await apply({ kind: 'account-status', accountId: main.id, active: false })
+  expect(
+    await configuration.testRouting(session, {
+      currency: 'EUR',
+      amount: '100',
+    }),
+  ).toMatchObject({
+    kind: 'default',
+    account: { id: target.id },
+  })
+  await apply({ kind: 'currency-status', enabled: false })
+  await apply({ kind: 'account-status', accountId: target.id, active: false })
+  expect(current.defaultAccountId).toBeNull()
+  expect(current.rules).toHaveLength(2)
+  await apply(
+    { kind: 'currency-status', enabled: true },
+    'active receiving account',
+  )
+  const events = await db.query(
+    'SELECT actor_id, revision FROM merchant_configuration_events ORDER BY revision',
+  )
+  expect(events.rows).toHaveLength(current.revision)
+  expect(events.rows.at(-1)).toMatchObject({
+    actor_id: (await controller.current(session)).id,
+    revision: current.revision,
+  })
+})
+
+test('rejects invalid, stale, cross-merchant, and unverified configuration mutations', async () => {
+  const admin = await activateOwner()
+  const cfg = openConfiguration()
+  const session = admin.request()
+  const scope = { currency: 'USD', revision: 0 } as const
+  const change = { ...scope, kind: 'add-account', ...firstBank } as const
+  const operation = { kind: 'merchant-configuration', change } as const
+  const foreignLink = await provisionFirstAdmin(
+    db,
+    { slug: 'second', name: 'Second merchant' },
+    otherEmail,
+  )
+  await controller.activate(request, { token: foreignLink?.raw, password })
+  const foreign = await signIn(otherEmail)
+  await controller.invite(session, { email: staffEmail, role: 'supervisor' })
+  await controller.activate(request, {
+    token: inboxLink('activation', staffEmail),
+    password,
+  })
+  const staff = await signIn(staffEmail)
+
+  await expect(cfg.list(request)).rejects.toThrow()
+  await expect(cfg.list(staff.request())).rejects.toThrow()
+  await expect(
+    cfg.testRouting(staff.request(), { currency: 'USD', amount: '100' }),
+  ).rejects.toThrow()
+  await expect(
+    controller.step(staff.request(), { operation, method: 'email' }),
+  ).rejects.toThrow()
+  await expect(
+    cfg.testRouting(session, { currency: 'JPY', amount: '1.00' }),
+  ).rejects.toThrow()
+  await expect(
+    cfg.testRouting(session, { currency: 'CHF', amount: '10.999' }),
+  ).rejects.toThrow('decimal places')
+  await expect(
+    cfg.testRouting(session, { currency: 'GBP', amount: '0' }),
+  ).rejects.toThrow('greater than zero')
+  await expect(
+    cfg.addAccount(session, 'USD', {
+      change: { ...change, iban: 'NL92ABNA0417164300' },
+      grant: token(),
+    }),
+  ).rejects.toThrow('IBAN')
+  await expect(
+    cfg.addAccount(session, 'USD', {
+      change: { ...change, bic: 'ABNA' },
+      grant: token(),
+    }),
+  ).rejects.toThrow('BIC')
+  await expect(
+    cfg.addAccount(session, 'USD', { change, grant: token() }),
+  ).rejects.toThrow('Fresh verification')
+  const disposable = await grant(admin, operation)
+  await controller.cancelStep(session, { grant: disposable })
+  await expect(
+    cfg.addAccount(session, 'USD', { change, grant: disposable }),
+  ).rejects.toThrow('Fresh verification')
+  const proof = await grant(admin, operation)
+  const stale = await grant(admin, operation)
+  await expect(
+    cfg.addAccount(foreign.request(), 'USD', { change, grant: proof }),
+  ).rejects.toThrow('Fresh verification')
+  await expect(
+    cfg.addAccount(session, 'EUR', { change, grant: proof }),
+  ).rejects.toThrow('match the URL')
+  await expect(
+    cfg.addAccount(
+      { headers: { ...session.headers, origin: 'https://untrusted.example' } },
+      'USD',
+      { change, grant: proof },
+    ),
+  ).rejects.toThrow('Untrusted request origin')
+  await expect(
+    cfg.addAccount(session, 'USD', {
+      change: { ...change, label: 'Substituted label' },
+      grant: proof,
+    }),
+  ).rejects.toThrow('Fresh verification')
+  const saved = await cfg.addAccount(session, 'USD', { change, grant: proof })
+  expect(saved).toMatchObject({
+    revision: 1,
+    accounts: [{ iban: 'NL91ABNA0417164300' }],
+  })
+  await expect(
+    cfg.addAccount(session, 'USD', { change, grant: stale }),
+  ).rejects.toThrow('Reload')
+  expect((await cfg.list(foreign.request()))[0].accounts).toEqual([])
+  const accountId = saved.accounts[0].id
+  const foreignEdit = {
+    ...scope,
+    kind: 'relabel-account',
+    accountId,
+    label: 'Foreign edit',
+  } as const
+  const foreignProof = await grant(
+    foreign,
+    { kind: 'merchant-configuration', change: foreignEdit },
+    otherEmail,
+  )
+  await expect(
+    cfg.updateAccount(foreign.request(), 'USD', accountId, {
+      change: foreignEdit,
+      grant: foreignProof,
+    }),
+  ).rejects.toThrow()
+  await expect(
+    cfg.updateAccount(session, 'USD', accountId, {
+      grant: token(),
+      change: { ...foreignEdit, revision: 1, iban: secondBank.iban },
+    }),
+  ).rejects.toThrow()
+  const conditions = { minAmount: '100', maxAmount: '50', trust: null }
+  await expect(
+    cfg.addRule(session, 'USD', {
+      grant: token(),
+      change: {
+        ...scope,
+        kind: 'add-rule',
+        revision: 1,
+        accountId,
+        conditions,
+      },
+    }),
+  ).rejects.toThrow('Maximum amount')
+  await expect(
+    cfg.addRule(session, 'USD', {
+      grant: token(),
+      change: {
+        ...scope,
+        kind: 'add-rule',
+        revision: 1,
+        accountId,
+        conditions: { ...conditions, minAmount: null, maxAmount: null },
+      },
+    }),
+  ).rejects.toThrow('amount boundary')
+  expect((await cfg.list(session))[0].accounts[0]).toMatchObject({
+    label: 'Main account',
+  })
+})
+
+type Owner = ReturnType<typeof cookieJar>
+const pdf = Buffer.from('%PDF-1.7\nfixture document\n%%EOF')
+const depositRequest = {
+  orderReference: 'order-001',
+  customerReference: 'private-customer-id',
+  currency: 'EUR',
+  amount: '125.00',
+  trust: 'high',
+}
+
+async function depositFixture(admin: Owner) {
+  const session = await service.session(admin.token())
+  await db.query(
+    "INSERT INTO merchant_currencies (merchant_id,currency) VALUES ($1,'EUR')",
+    [session.merchant_id],
+  )
+  const result = await db.query<{ id: string }>(
+    `
+    INSERT INTO receiving_accounts (merchant_id,currency,iban,bic,label) VALUES ($1,'EUR','NL91ABNA0417164300','ABNANL2A','Collections') RETURNING id
+  `,
+    [session.merchant_id],
+  )
+  await db.query(
+    "UPDATE merchant_currencies SET enabled = true, default_account_id = $2 WHERE merchant_id = $1 AND currency = 'EUR'",
+    [session.merchant_id, result.rows[0].id],
+  )
+  const objects = new Map<string, Buffer>()
+  const deposit = new DepositService(db)
+  const keys = new MerchantCredentials(db)
+  const reconciliation = new ReconciliationService(db)
+  const proofs = new ProofService(db, {
+    async put(key, bytes) {
+      objects.set(key, bytes)
+    },
+    async get(key) {
+      const bytes = objects.get(key)
+      if (!bytes) throw new Error('Object missing')
+      return bytes
+    },
+    async remove(key) {
+      objects.delete(key)
+    },
+  })
+  const operations = new DepositOperationsController(
+    db,
+    service,
+    deposit,
+    keys,
+    proofs,
+    reconciliation,
+  )
+  const merchantApi = new MerchantDepositController(
+    keys,
+    deposit,
+    proofs,
+    reconciliation,
+  )
+  async function verified(
+    change: SensitiveChange,
+    owner = admin,
+    lease?: string,
+  ) {
+    const proof = await grant(owner, { kind: 'deposit-sensitive', change })
+    return operations.change(owner.request(), { change, grant: proof, lease })
+  }
+  return {
+    session,
+    objects,
+    keys,
+    deposit,
+    operations,
+    merchantApi,
+    proofs,
+    reconciliation,
+    verified,
+  }
+}
+
+function machine(
+  secret: string | undefined,
+  key = 'order-key-01',
+  bytes?: Buffer,
+  declared = 'application/pdf',
+) {
+  return {
+    headers: {
+      authorization: secret ? 'Bearer ' + secret : undefined,
+      'idempotency-key': key,
+      'content-type': declared,
+    },
+    async *[Symbol.asyncIterator]() {
+      if (bytes) yield bytes
+    },
+  }
+}
+
+function httpStatus() {
+  let code = 0
+  return {
+    status: (value: number) => {
+      code = value
+    },
+    code: () => code,
+  }
+}
+
+test('merchant API binds credentials to one tenant, stores immutable instructions, and creates linked replacements', async () => {
+  const admin = await activateOwner()
+  const app = await depositFixture(admin)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Order service',
+    scopes: ['deposit:create', 'deposit:read'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  const status = httpStatus()
+  await expect(
+    app.merchantApi.create(machine(undefined), depositRequest, status),
+  ).rejects.toThrow('Merchant credentials required')
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret, 'invalid key'),
+      depositRequest,
+      status,
+    ),
+  ).rejects.toThrow()
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret),
+      { ...depositRequest, amount: '125.001' },
+      status,
+    ),
+  ).rejects.toThrow()
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret),
+      { ...depositRequest, currency: 'CHF' },
+      status,
+    ),
+  ).rejects.toThrow('Currency is disabled')
+  const original = await app.merchantApi.create(
+    machine(key.secret),
+    depositRequest,
+    status,
+  )
+  expect(status.code()).toBe(201)
+  expect(original).toMatchObject({
+    state: 'created',
+    amount: '125.00',
+    instructions: {
+      iban: 'NL91ABNA0417164300',
+      reference: expect.stringMatching(/^CL[A-F0-9]+$/),
+    },
+  })
+  const pinned = original.instructions.receivingAccountId
+  await db.query(
+    "UPDATE receiving_accounts SET label = 'Changed label' WHERE id = $1",
+    [pinned],
+  )
+  const replay = await app.merchantApi.create(
+    machine(key.secret),
+    { ...depositRequest, amount: '125' },
+    status,
+  )
+  expect(replay.instructions.label).toBe('Collections')
+  expect(status.code()).toBe(200)
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret),
+      { ...depositRequest, amount: '124' },
+      status,
+    ),
+  ).rejects.toThrow('different data')
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret, 'another-key'),
+      depositRequest,
+      status,
+    ),
+  ).rejects.toThrow('Order already exists')
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret, 'another-key'),
+      { ...depositRequest, replacesDepositId: original.id },
+      status,
+    ),
+  ).rejects.toThrow('failed deposit')
+  await expect(
+    app.merchantApi.upload(
+      machine(key.secret, 'order-key-01', pdf),
+      original.id,
+    ),
+  ).rejects.toThrow('scope')
+  expect(
+    (await app.merchantApi.read(machine(key.secret), original.id)).id,
+  ).toBe(original.id)
+  const search = await app.operations.list(admin.request(), {
+    reference: original.instructions.reference,
+    currency: 'EUR',
+    minAmount: '125',
+    maxAmount: '125',
+    sort: 'amount',
+  })
+  expect(search).toMatchObject({
+    total: 1,
+    items: [{ id: original.id }],
+    counts: { all: 1 },
+  })
+  expect(
+    (
+      await app.merchantApi.list(machine(key.secret), {
+        customerReference: depositRequest.customerReference,
+      })
+    ).total,
+  ).toBe(1)
+  const second = await provisionFirstAdmin(
+    db,
+    { slug: 'foreign', name: 'Foreign' },
+    otherEmail,
+  )
+  await controller.activate(request, { token: second?.raw, password })
+  const outsider = await signIn(otherEmail)
+  await expect(
+    app.operations.detail(outsider.request(), original.id),
+  ).rejects.toThrow('unavailable')
+  await expect(
+    app.operations.settings({ headers: { origin } }),
+  ).rejects.toThrow()
+  expect(
+    await firstValueFrom(await app.operations.events(admin.request())),
+  ).toMatchObject({ type: 'revision' })
+
+  const lease = await app.operations.lease(admin.request(), original.id, {
+    action: 'take',
+  })
+  if (!('token' in lease)) throw new Error('Expected lease')
+  const renewed = await app.operations.lease(admin.request(), original.id, {
+    action: 'renew',
+    token: lease.token,
+  })
+  expect(renewed).toMatchObject({ token: lease.token })
+  await expect(
+    app.operations.decision(admin.request(), original.id, {
+      lease: token(),
+      decision: {
+        action: 'fail',
+        reason: 'Incorrect order amount',
+        version: 0,
+      },
+    }),
+  ).rejects.toThrow('lease')
+  const failed = await app.operations.decision(admin.request(), original.id, {
+    lease: lease.token,
+    decision: { action: 'fail', reason: 'Incorrect order amount', version: 0 },
+  })
+  expect(failed).toMatchObject({
+    state: 'failed',
+    failureReason: 'Incorrect order amount',
+  })
+  const replacementInput = {
+    ...depositRequest,
+    trust: 'low',
+    replacesDepositId: original.id,
+  }
+  const replacement = await app.merchantApi.create(
+    machine(key.secret, 'order-key-02'),
+    replacementInput,
+    status,
+  )
+  expect(replacement).toMatchObject({
+    replacesDepositId: original.id,
+    trust: 'low',
+    state: 'created',
+  })
+  expect(replacement.instructions.reference).not.toBe(
+    original.instructions.reference,
+  )
+  await expect(
+    app.merchantApi.create(
+      machine(key.secret, 'order-key-03'),
+      replacementInput,
+      status,
+    ),
+  ).rejects.toThrow('replacement')
+  const current = await app.operations.settings(admin.request())
+  expect(current.keys).toMatchObject([
+    { id: key.id, label: 'Order service', revokedAt: null },
+  ])
+  expect(JSON.stringify(current)).not.toContain(String(key.secret))
+  const rotated = await app.verified({ action: 'rotate-key', keyId: key.id! })
+  if (!('secret' in rotated)) throw new Error('Missing rotated key')
+  await expect(
+    app.merchantApi.read(machine(key.secret), original.id),
+  ).rejects.toThrow('credentials')
+  expect(
+    await app.merchantApi.read(machine(rotated.secret), original.id),
+  ).toMatchObject({ state: 'failed' })
+  await app.verified({ action: 'revoke-key', keyId: rotated.id! })
+  await expect(
+    app.merchantApi.read(machine(rotated.secret), original.id),
+  ).rejects.toThrow('credentials')
+})
+
+test('scan and assessment are asynchronous, only the newest clean proof can pre-confirm, and claim timing is durable', async () => {
+  const admin = await activateOwner()
+  const app = await depositFixture(admin)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Proof app',
+    scopes: ['deposit:create', 'deposit:read', 'proof:upload'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  await app.verified({
+    action: 'set-policy',
+    policy: {
+      ...defaultPolicy,
+      auto: { EUR: { maxMinor: 15000, trust: ['high'] } },
+    },
+  })
+  const created = await app.merchantApi.create(
+    machine(key.secret),
+    depositRequest,
+    httpStatus(),
+  )
+  const upload = (bytes: Buffer) =>
+    app.merchantApi.upload(machine(key.secret, 'anything', bytes), created.id)
+  await expect(upload(Buffer.from('not a document'))).rejects.toThrow(
+    'valid JPEG',
+  )
+  await expect(
+    app.merchantApi.upload(
+      machine(key.secret, 'anything', pdf, 'text/plain'),
+      created.id,
+    ),
+  ).rejects.toThrow('Send JPEG')
+  const first = await upload(pdf)
+  expect(first.status).toBe('quarantined')
+  expect(await upload(pdf)).toEqual(first)
+  expect(app.objects.size).toBe(1)
+  await expect(
+    app.operations.download(admin.request(), created.id, first.id),
+  ).rejects.toThrow('unavailable')
+  await app.proofs.process(first.id, async () => true)
+  expect(
+    (await app.merchantApi.proof(machine(key.secret), created.id, first.id))
+      .status,
+  ).toBe('clean')
+  const second = await upload(Buffer.from('%PDF-1.7\nother document\n%%EOF'))
+  await app.proofs.process(second.id, async () => true)
+  const credible = async () =>
+    ({ outcome: 'credible', reason: 'Required fields match' }) as const
+  await app.proofs.process(first.id, async () => true, credible)
+  expect(
+    (await app.operations.detail(admin.request(), created.id)).deposit.state,
+  ).toBe('created')
+  const rejected = await upload(
+    Buffer.from('%PDF-1.7\nuntrusted document\n%%EOF'),
+  )
+  await app.proofs.process(rejected.id, async () => false)
+  expect(
+    (await app.merchantApi.proof(machine(key.secret), created.id, rejected.id))
+      .status,
+  ).toBe('rejected')
+  const ready = await app.operations.download(
+    admin.request(),
+    created.id,
+    second.id,
+  )
+  expect(ready.getHeaders()).toMatchObject({ type: 'application/pdf' })
+  await app.proofs.process(second.id, async () => true, credible)
+  const pending = await app.operations.detail(admin.request(), created.id)
+  expect(pending.deposit.state).toBe('pre-confirmed')
+  expect(Date.parse(String(pending.deposit.claimDueAt))).toBeGreaterThan(
+    Date.now() + 2 * 86_400_000,
+  )
+  await expect(
+    upload(Buffer.from('%PDF-1.7\nnew after acceptance\n%%EOF')),
+  ).rejects.toThrow('created deposit')
+  await db.query(
+    "UPDATE deposits SET claim_due_at = now() - interval '1 second' WHERE id = $1",
+    [created.id],
+  )
+  await app.reconciliation.claims()
+  expect(
+    (await app.operations.list(admin.request(), { queue: 'claims' })).items,
+  ).toMatchObject([{ state: 'to-claim' }])
+  const review = await app.operations.lease(admin.request(), created.id, {
+    action: 'take',
+  })
+  if (!('token' in review)) throw new Error('Expected lease')
+  const claimed = await app.operations.detail(admin.request(), created.id)
+  await app.operations.decision(admin.request(), created.id, {
+    lease: review.token,
+    decision: {
+      action: 'follow-up',
+      version: claimed.deposit.version,
+      reason: 'Contacted customer',
+    },
+  })
+  expect(
+    (await app.operations.detail(admin.request(), created.id)).events,
+  ).toContainEqual(expect.objectContaining({ action: 'follow-up' }))
+  await app.operations.lease(admin.request(), created.id, {
+    action: 'release',
+    token: review.token,
+  })
+  await expect(
+    app.operations.lease(admin.request(), created.id, {
+      action: 'renew',
+      token: review.token,
+    }),
+  ).rejects.toThrow('no longer active')
+})
+
+test('reconciliation deduplicates receipts, proceeds during operator review, and requires verification for exceptions', async () => {
+  const initial = process.env.DEPOSIT_SIMULATION
+  process.env.DEPOSIT_SIMULATION = 'true'
+  try {
+    const admin = await activateOwner()
+    const app = await depositFixture(admin)
+    const key = await app.verified({
+      action: 'create-key',
+      label: 'Merchant deposit API',
+      scopes: ['deposit:create', 'deposit:read'],
+    })
+    const simulator = await app.verified({
+      action: 'create-key',
+      label: 'Simulator',
+      scopes: ['simulation:receipt'],
+    })
+    if (!('secret' in key) || !('secret' in simulator))
+      throw new Error('Missing API key')
+    const create = (orderReference: string) =>
+      app.merchantApi.create(
+        machine(key.secret, 'key-' + orderReference),
+        { ...depositRequest, orderReference },
+        httpStatus(),
+      )
+    const deposit = await create('order-reconcile')
+    const receipt = {
+      externalId: 'bank-1',
+      reference: deposit.instructions.reference,
+      iban: deposit.instructions.iban,
+      amount: '125',
+      currency: 'EUR',
+      receivedAt: '2026-11-26T10:00:00Z',
+    }
+    await expect(
+      app.merchantApi.simulate(machine(key.secret), receipt),
+    ).rejects.toThrow('scope')
+    const lease = await app.operations.lease(admin.request(), deposit.id, {
+      action: 'take',
+    })
+    if (!('token' in lease)) throw new Error('Expected lease')
+    const imported = await app.merchantApi.simulate(
+      machine(simulator.secret),
+      receipt,
+    )
+    expect(
+      (await app.merchantApi.simulate(machine(simulator.secret), receipt)).id,
+    ).toBe(imported.id)
+    await expect(
+      app.merchantApi.simulate(machine(simulator.secret), {
+        ...receipt,
+        amount: '100',
+      }),
+    ).rejects.toThrow('different data')
+    await app.reconciliation.process(imported.id)
+    await app.reconciliation.process(imported.id)
+    expect(
+      (await app.operations.detail(admin.request(), deposit.id)).deposit,
+    ).toMatchObject({ state: 'confirmed', confirmationKind: 'exact' })
+    await expect(
+      app.operations.decision(admin.request(), deposit.id, {
+        lease: lease.token,
+        decision: { action: 'reject', reason: 'Stale operation', version: 0 },
+      }),
+    ).rejects.toThrow('changed')
+    const late = await app.operations.importReceipt(admin.request(), {
+      ...receipt,
+      externalId: 'bank-2',
+    })
+    await app.reconciliation.process(late.id)
+    const confirmed = await app.operations.detail(admin.request(), deposit.id)
+    expect(confirmed.receipts[0]).toMatchObject({ status: 'late' })
+    await app.verified({
+      action: 'resolve-receipt',
+      depositId: deposit.id,
+      version: confirmed.deposit.version,
+      receiptId: late.id,
+      disposition: 'late-receipt-logged',
+      reason: 'Reported duplicate payment',
+    })
+    const short = await create('order-short')
+    const discrepancy = await app.operations.importReceipt(admin.request(), {
+      ...receipt,
+      externalId: 'bank-3',
+      reference: short.instructions.reference,
+      amount: '120',
+    })
+    await app.reconciliation.process(discrepancy.id)
+    const review = await app.operations.lease(admin.request(), short.id, {
+      action: 'take',
+    })
+    if (!('token' in review)) throw new Error('Expected lease')
+    const decision = {
+      action: 'resolve-receipt',
+      depositId: short.id,
+      receiptId: discrepancy.id,
+      version: 0,
+      reason: 'Merchant accepted the documented exception',
+      disposition: 'shortfall-accepted',
+    } as const
+    await expect(
+      app.operations.change(admin.request(), {
+        change: decision,
+        grant: token(),
+        lease: review.token,
+      }),
+    ).rejects.toThrow('Fresh verification')
+    expect(await app.verified(decision, admin, review.token)).toMatchObject({
+      state: 'confirmed',
+      confirmationKind: 'exception',
+    })
+    const unknown = await app.operations.importReceipt(admin.request(), {
+      ...receipt,
+      externalId: 'bank-4',
+      reference: 'NOTFOUND',
+    })
+    await app.reconciliation.process(unknown.id)
+    expect(
+      (await app.operations.receipts(admin.request(), {})).items,
+    ).toContainEqual(
+      expect.objectContaining({ id: unknown.id, status: 'unmatched' }),
+    )
+    await app.operations.retryReceipt(admin.request(), unknown.id)
+    const tasks: string[] = []
+    const queue = {
+      async addBulk(jobs: { name: string }[]) {
+        tasks.push(...jobs.map((job) => job.name))
+        return []
+      },
+    }
+    await dispatchDepositJobs(db, queue)
+    expect(tasks).toContain('receipt')
+    await handleDepositJob(
+      { name: 'receipt', data: { id: unknown.id } },
+      db,
+      queue,
+      app.proofs,
+      app.reconciliation,
+    )
+    expect(
+      await app.verified({
+        action: 'dismiss-unmatched',
+        receiptId: unknown.id,
+        reason: 'Fixture has no merchant order',
+      }),
+    ).toMatchObject({ status: 'resolved' })
+    await handleDepositJob(
+      { name: 'claims', data: {} },
+      db,
+      queue,
+      app.proofs,
+      app.reconciliation,
+    )
+  } finally {
+    if (initial === undefined) delete process.env.DEPOSIT_SIMULATION
+    else process.env.DEPOSIT_SIMULATION = initial
+  }
+})
+
+test('documented fee and FX exceptions are exact and cannot combine automatically', async () => {
+  const admin = await activateOwner()
+  const app = await depositFixture(admin)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Payment fixture',
+    scopes: ['deposit:create'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  const created = await app.merchantApi.create(
+    machine(key.secret),
+    depositRequest,
+    httpStatus(),
+  )
+  const deposit = await depositById(db, app.session.merchant_id, created.id)
+  const policy: DepositPolicy = {
+    ...defaultPolicy,
+    fees: { EUR: 200 },
+    fx: [{ from: 'GBP', to: 'EUR' }],
+  }
+  const receipt: ReceiptRow = {
+    id: randomUUID(),
+    merchant_id: app.session.merchant_id,
+    external_id: 'bank-1',
+    reference: created.instructions.reference,
+    iban: created.instructions.iban,
+    amount_minor: '12300',
+    currency: 'EUR',
+    fee_minor: '200',
+    fx_rate: null,
+    candidate_id: null,
+    allocated_id: null,
+    attempts: 0,
+    received_at: new Date(),
+    fingerprint: 'fixture',
+    status: 'pending',
+  }
+  expect(classifyReceipt(deposit, receipt, policy)).toBe('fee')
+  expect(
+    classifyReceipt(deposit, { ...receipt, fee_minor: '199' }, policy),
+  ).toBe('shortfall')
+  expect(
+    classifyReceipt(deposit, { ...receipt, amount_minor: '13000' }, policy),
+  ).toBe('overpayment')
+  expect(
+    classifyReceipt(deposit, { ...receipt, iban: 'unrelated' }, policy),
+  ).toBe('mismatch')
+  const converted = {
+    ...receipt,
+    currency: 'GBP' as const,
+    fee_minor: null,
+    fx_rate: '1.25',
+    amount_minor: '10000',
+  }
+  expect(classifyReceipt(deposit, converted, policy)).toBe('fx')
+  expect(
+    classifyReceipt(deposit, { ...converted, fee_minor: '1' }, policy),
+  ).toBe('mismatch')
+  expect(
+    classifyReceipt(deposit, { ...converted, fx_rate: null }, policy),
+  ).toBe('mismatch')
+  const previous = process.env.PROOF_AI_PROVIDER
+  process.env.PROOF_AI_PROVIDER = 'simulator'
+  try {
+    expect(await assessProof(pdf, 'application/pdf', deposit)).toMatchObject({
+      outcome: 'inconclusive',
+    })
+  } finally {
+    if (previous === undefined) delete process.env.PROOF_AI_PROVIDER
+    else process.env.PROOF_AI_PROVIDER = previous
+  }
+})
+
+test('OpenAI proof assessment sends structured image and PDF requests without customer identifiers', async () => {
+  const admin = await activateOwner()
+  const app = await depositFixture(admin)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Assessment fixture',
+    scopes: ['deposit:create'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  const created = await app.merchantApi.create(
+    machine(key.secret),
+    depositRequest,
+    httpStatus(),
+  )
+  const row = await depositById(db, app.session.merchant_id, created.id)
+  const names = [
+    'PROOF_AI_PROVIDER',
+    'OPENAI_API_KEY',
+    'OPENAI_PROOF_MODEL',
+  ] as const
+  const previous = names.map((name) => [name, process.env[name]] as const)
+  process.env.PROOF_AI_PROVIDER = 'openai'
+  process.env.OPENAI_API_KEY = 'test-only'
+  process.env.OPENAI_PROOF_MODEL = 'test-vision-model'
+  try {
+    const evaluate = (
+      type: 'application/pdf' | 'image/png',
+      reference: 'match' | 'mismatch',
+    ) =>
+      assessProof(pdf, type, row, async (url, options) => {
+        expect(url).toBe('https://api.openai.com/v1/responses')
+        const serialized = String(options?.body)
+        expect(serialized).not.toContain(row.customer_reference)
+        expect(serialized).not.toContain(row.order_reference)
+        expect(JSON.parse(serialized)).toMatchObject({
+          model: 'test-vision-model',
+          store: false,
+          input: [
+            {
+              content: [
+                expect.objectContaining({ type: 'input_text' }),
+                expect.objectContaining({
+                  type: type === 'image/png' ? 'input_image' : 'input_file',
+                }),
+              ],
+            },
+          ],
+          text: { format: { type: 'json_schema', strict: true } },
+        })
+        return Response.json({
+          output: [
+            {
+              content: [
+                {
+                  type: 'output_text',
+                  text: JSON.stringify({
+                    amount: 'match',
+                    currency: 'match',
+                    account: 'match',
+                    reference,
+                    date: 'absent',
+                    reason: 'Compared the visible fields.',
+                  }),
+                },
+              ],
+            },
+          ],
+        })
+      })
+    await expect(evaluate('application/pdf', 'match')).resolves.toMatchObject({
+      outcome: 'credible',
+    })
+    await expect(evaluate('image/png', 'mismatch')).resolves.toMatchObject({
+      outcome: 'inconsistent',
+    })
+    await expect(
+      assessProof(
+        pdf,
+        'application/pdf',
+        row,
+        async () => new Response('', { status: 503 }),
+      ),
+    ).rejects.toThrow('request failed')
+    await expect(
+      assessProof(pdf, 'application/pdf', row, async () =>
+        Response.json({ output: [] }),
+      ),
+    ).rejects.toThrow('structured output')
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
