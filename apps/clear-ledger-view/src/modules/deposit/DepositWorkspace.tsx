@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clock3, Flag, Inbox, ScanSearch } from 'lucide-react'
+import { Clock3, Flag, Inbox, LoaderCircle, ScanSearch } from 'lucide-react'
 import {
   getCoreRowModel,
   useReactTable,
@@ -50,6 +50,7 @@ export function DepositWorkspace({ page }: { page: 'deposits' | 'claims' }) {
   >({ items: [], total: 0, hasNext: false, counts: initialCounts })
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const { change, setCount, invalidate } = useDepositUpdates()
   const activeQueue = page === 'deposits' ? queue : 'claims'
@@ -73,6 +74,7 @@ export function DepositWorkspace({ page }: { page: 'deposits' | 'claims' }) {
         .then((next) => {
           setError('')
           setLoaded(true)
+          setRefreshing(false)
           setListing(next)
           setCount(next.counts.review)
         })
@@ -80,6 +82,7 @@ export function DepositWorkspace({ page }: { page: 'deposits' | 'claims' }) {
           if (!controller.signal.aborted) {
             setError(message(failure))
             setLoaded(true)
+            setRefreshing(false)
           }
         })
     }, 120)
@@ -179,8 +182,24 @@ export function DepositWorkspace({ page }: { page: 'deposits' | 'claims' }) {
             <h2>{queues[activeQueue].label}</h2>
             <span>{listing.total}</span>
           </div>
-          <button className="text-button" onClick={invalidate}>
-            Refresh deposits
+          <button
+            className="text-button"
+            aria-busy={refreshing}
+            disabled={refreshing}
+            onClick={() => {
+              setError('')
+              setRefreshing(true)
+              invalidate()
+            }}
+          >
+            {refreshing && (
+              <LoaderCircle
+                className="refresh-spinner"
+                size={15}
+                aria-hidden="true"
+              />
+            )}
+            {refreshing ? 'Refreshing deposits…' : 'Refresh deposits'}
           </button>
         </div>
         <Filters

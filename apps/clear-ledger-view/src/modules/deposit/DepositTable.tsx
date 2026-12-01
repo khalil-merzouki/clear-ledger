@@ -13,7 +13,7 @@ import {
   type Table,
 } from '@tanstack/react-table'
 import type { Deposit } from './deposit-schema'
-import { formatDate, formatMoney, formatTime } from './deposits'
+import { formatDate, formatTableMoney, formatTime } from './deposits'
 import { Status } from './DepositDetail'
 
 declare module '@tanstack/react-table' {
@@ -37,7 +37,6 @@ export const columns: ColumnDef<Deposit>[] = [
         >
           {row.original.instructions.reference}
         </button>
-        <span className="cell-sub">{row.original.orderReference}</span>
       </>
     ),
   },
@@ -47,13 +46,11 @@ export const columns: ColumnDef<Deposit>[] = [
     header: 'Customer',
     cell: ({ row }) => (
       <div className="customer-cell">
-        <span
-          aria-hidden="true"
-          className={`customer-avatar avatar-${row.original.customerReference.length % 5}`}
-        >
-          {row.original.customerReference.slice(0, 2).toUpperCase()}
+        <span title={row.original.customerReference}>
+          {row.original.customerReference.length > 20
+            ? `${row.original.customerReference.slice(0, 20)}...`
+            : row.original.customerReference}
         </span>
-        <span>{row.original.customerReference}</span>
       </div>
     ),
   },
@@ -64,7 +61,9 @@ export const columns: ColumnDef<Deposit>[] = [
       const { amount, currency } = row.original
       return (
         <>
-          <strong className="money">{formatMoney(amount, currency)}</strong>
+          <strong className="money">
+            {formatTableMoney(amount, currency)}
+          </strong>
           <span className="cell-sub">{currency}</span>
         </>
       )
