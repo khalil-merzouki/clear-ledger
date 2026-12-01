@@ -1324,16 +1324,20 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
   })
   expect(search).toMatchObject({
     total: 1,
-    items: [{ id: original.id }],
+    items: [
+      {
+        id: original.id,
+        lastUpdatedBy: `api:${key.id}`,
+        lastUpdatedAt: expect.any(Date),
+      },
+    ],
     counts: { all: 1 },
   })
-  expect(
-    (
-      await app.merchantApi.list(machine(key.secret), {
-        customerReference: depositRequest.customerReference,
-      })
-    ).total,
-  ).toBe(1)
+  const merchantList = await app.merchantApi.list(machine(key.secret), {
+    customerReference: depositRequest.customerReference,
+  })
+  expect(merchantList.total).toBe(1)
+  expect(merchantList.items[0]).not.toHaveProperty('lastUpdatedBy')
   const second = await provisionFirstAdmin(
     db,
     { slug: 'foreign', name: 'Foreign' },

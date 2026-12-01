@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   api,
@@ -53,11 +53,42 @@ type Action = (
     }
 ) & { version: number }
 
-function Field({ title, value }: { title: string; value: string }) {
+function Field({
+  title,
+  value,
+  onCopy,
+  copied,
+}: {
+  title: string
+  value: string
+  onCopy?: (title: string, value: string) => void
+  copied?: boolean
+}) {
   return (
     <div className="field">
       <dt>{title}</dt>
-      <dd>{value}</dd>
+      <dd className={onCopy ? 'copy-field-value' : undefined}>
+        <span>{value}</span>
+        {onCopy && (
+          <button
+            className="copy-button"
+            type="button"
+            aria-label={`Copy ${title}`}
+            onClick={() => onCopy(title, value)}
+          >
+            {copied ? (
+              <Check size={15} aria-hidden="true" />
+            ) : (
+              <Copy size={15} aria-hidden="true" />
+            )}
+          </button>
+        )}
+      </dd>
+      {copied && (
+        <small className="copy-feedback" aria-hidden="true">
+          Copied
+        </small>
+      )}
     </div>
   )
 }
@@ -82,12 +113,32 @@ export function DepositDetail({
   const [reasonForTakeover, setReasonForTakeover] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState('')
   const [action, setAction] = useState<Action | null>(null)
   const [verify, setVerify] = useState<VerifiedAction | null>(null)
+  const copyTimer = useRef<number | null>(null)
   const { change, invalidate } = useDepositUpdates()
   const role = useSession((state) => state.user?.role)
   const elevated = role === 'supervisor' || role === 'admin'
   const endpoint = `operations/deposits/${id}`
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    },
+    [],
+  )
+
+  async function copyField(title: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(title)
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(''), 1800)
+    } catch {
+      setError(`Could not copy ${title.toLowerCase()}.`)
+    }
+  }
 
   useEffect(() => {
     const node = dialog.current
@@ -309,11 +360,6 @@ export function DepositDetail({
             </h2>
             {deposit && <Status state={deposit.state} />}
           </div>
-          {deposit && (
-            <p className="drawer-customer">
-              {deposit.orderReference} · {deposit.customerReference}
-            </p>
-          )}
           {open && (
             <div className="drawer-actions">
               {lease ? (
@@ -477,10 +523,17 @@ export function DepositDetail({
               <section className="detail-section">
                 <h3>Original payment instructions</h3>
                 <dl className="detail-grid">
-                  <Field title="Deposit ID" value={deposit.id} />
+                  <Field
+                    title="Deposit ID"
+                    value={deposit.id}
+                    onCopy={copyField}
+                    copied={copied === 'Deposit ID'}
+                  />
                   <Field
                     title="Transfer reference"
                     value={deposit.instructions.reference}
+                    onCopy={copyField}
+                    copied={copied === 'Transfer reference'}
                   />
                   <Field title="IBAN" value={deposit.instructions.iban} />
                   <Field title="BIC / SWIFT" value={deposit.instructions.bic} />
@@ -495,6 +548,9 @@ export function DepositDetail({
                     />
                   )}
                 </dl>
+                <p className="sr-only" role="status" aria-live="polite">
+                  {copied ? `${copied} copied to clipboard` : ''}
+                </p>
               </section>
               <section className="detail-section">
                 <h3>Payment proofs</h3>

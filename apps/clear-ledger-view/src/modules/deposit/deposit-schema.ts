@@ -27,6 +27,8 @@ const depositSchema = z.object({
   failureReason: z.string().nullable(),
   confirmationKind: z.string().nullable(),
   reviewReady: z.boolean().optional(),
+  lastUpdatedAt: timestamp.optional(),
+  lastUpdatedBy: z.string().optional(),
   instructions: z.object({
     receivingAccountId: z.uuid(),
     iban: z.string(),

@@ -8,6 +8,7 @@ import type {
 
 const ref = 'CLABC123'
 const id = '11111111-4444-4444-8444-111111111111'
+const shortId = `${id.slice(0, 12)}...`
 const otherId = '11111111-4444-4444-8444-222222222222'
 const receiptId = '11111111-4444-4444-8444-333333333333'
 const recorded = '2026-11-26T10:00:00Z'
@@ -15,13 +16,15 @@ const principal = { ...demoSession, role: 'supervisor' } as const
 const item: Deposit = {
   id,
   orderReference: 'order-14',
-  customerReference: 'customer-2',
+  customerReference: 'customer-reference-01',
   trust: 'high',
   amount: '125.00',
   currency: 'CHF',
   state: 'created',
   version: 1,
   createdAt: recorded,
+  lastUpdatedAt: recorded,
+  lastUpdatedBy: 'proof-assessment',
   claimDueAt: null,
   replacesDepositId: null,
   failureReason: null,
@@ -185,6 +188,7 @@ async function workspace(page: Page, seed: Partial<Deposit> = {}) {
 test('searches persisted deposits by transfer reference with the keyboard and shows the original instructions', async ({
   page,
 }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   const queries = await workspace(page)
   await page.goto('/')
   await expect(page).toHaveURL(/\/deposits$/)
@@ -195,11 +199,33 @@ test('searches persisted deposits by transfer reference with the keyboard and sh
   await search.fill(ref)
   await expect(page.getByText('Showing 1–1 of 1 deposits')).toBeVisible()
   expect(queries.at(-1)?.get('reference')).toBe(ref)
-  const row = page.getByRole('button', { name: ref, exact: true })
+  const headers = await page
+    .locator('.deposit-table thead th')
+    .allTextContents()
+  expect(headers.slice(0, 8)).toEqual([
+    'Deposit ID',
+    'Status',
+    'Amount',
+    'Customer reference',
+    'Receiving account',
+    'Created',
+    'Last updated',
+    'Last updated by',
+  ])
+  await expect(page.getByText(shortId, { exact: true })).toBeVisible()
+  await expect(page.getByText('customer-ref...', { exact: true })).toBeVisible()
+  await expect(page.getByText('Proof assessment bot')).toBeVisible()
+  const row = page.getByRole('button', { name: shortId, exact: true })
   await row.press('Enter')
   const drawer = page.getByRole('dialog', { name: ref })
+  await expect(drawer.getByText(item.customerReference)).toHaveCount(0)
   await expect(drawer.getByText(item.instructions.iban)).toBeVisible()
   await expect(drawer.getByText('CHF 125.00', { exact: true })).toBeVisible()
+  await drawer.getByRole('button', { name: 'Copy Deposit ID' }).click()
+  await expect(drawer.getByText('Copied', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(id)
+  await drawer.getByRole('button', { name: 'Copy Transfer reference' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(ref)
   await drawer.getByRole('button', { name: 'Activity' }).click()
   await expect(drawer.getByText('operator', { exact: false })).toBeVisible()
   await page.keyboard.press('Escape')
@@ -233,7 +259,7 @@ test('starts and releases an operator review and records provisional acceptance'
 }) => {
   await workspace(page)
   await page.goto('/deposits')
-  await page.getByRole('button', { name: ref, exact: true }).click()
+  await page.locator('button.deposit-id').first().click()
   const drawer = page.getByRole('dialog', { name: ref })
   await expect(
     drawer.getByRole('link', { name: 'Download proof' }),
