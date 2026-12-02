@@ -32,6 +32,7 @@ const item: Deposit = {
   reviewReady: true,
   instructions: {
     receivingAccountId: otherId,
+    accountCurrency: 'EUR',
     iban: 'NL91ABNA0417164300',
     bic: 'ABNANL2A',
     label: 'Collections',
@@ -215,9 +216,41 @@ test('searches persisted deposits by transfer reference with the keyboard and sh
   await expect(page.getByText(shortId, { exact: true })).toBeVisible()
   await expect(page.getByText('customer-ref...', { exact: true })).toBeVisible()
   await expect(page.getByText('Proof assessment bot')).toBeVisible()
-  const row = page.getByRole('button', { name: shortId, exact: true })
+  const tooltips = page.locator('.full-reference-tooltip')
+  await tooltips.nth(0).hover()
+  await expect
+    .poll(() =>
+      tooltips
+        .nth(0)
+        .evaluate((element) => getComputedStyle(element, '::after').visibility),
+    )
+    .toBe('visible')
+  expect(
+    await tooltips
+      .nth(0)
+      .evaluate((element) => getComputedStyle(element, '::after').content),
+  ).toContain(id)
+  await tooltips.nth(1).hover()
+  await expect
+    .poll(() =>
+      tooltips
+        .nth(1)
+        .evaluate((element) => getComputedStyle(element, '::after').visibility),
+    )
+    .toBe('visible')
+  expect(
+    await tooltips
+      .nth(1)
+      .evaluate((element) => getComputedStyle(element, '::after').content),
+  ).toContain(item.customerReference)
+  const row = page.getByRole('button', {
+    name: `Open deposit ${id}`,
+    exact: true,
+  })
   await row.press('Enter')
   const drawer = page.getByRole('dialog', { name: ref })
+  await expect(drawer.getByText('Receiving account currency')).toBeVisible()
+  await expect(drawer.getByText('EUR', { exact: true })).toBeVisible()
   await expect(drawer.getByText(item.customerReference)).toHaveCount(0)
   await expect(drawer.getByText(item.instructions.iban)).toBeVisible()
   await expect(drawer.getByText('CHF 125.00', { exact: true })).toBeVisible()

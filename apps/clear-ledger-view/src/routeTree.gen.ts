@@ -18,7 +18,6 @@ import { Route as MerchantSettingsRouteImport } from './routes/merchant-settings
 import { Route as ReconciliationRouteImport } from './routes/reconciliation'
 import { Route as RecoveryRouteImport } from './routes/recovery'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
-import { Route as RoutingRulesRouteImport } from './routes/routing-rules'
 import { Route as SecurityRouteImport } from './routes/security'
 import { Route as TeamAccessRouteImport } from './routes/team-access'
 
@@ -67,11 +66,6 @@ const ResetPasswordRoute = ResetPasswordRouteImport.update({
   path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
-const RoutingRulesRoute = RoutingRulesRouteImport.update({
-  id: '/routing-rules',
-  path: '/routing-rules',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SecurityRoute = SecurityRouteImport.update({
   id: '/security',
   path: '/security',
@@ -93,7 +87,6 @@ export interface FileRoutesByFullPath {
   '/reconciliation': typeof ReconciliationRoute
   '/recovery': typeof RecoveryRoute
   '/reset-password': typeof ResetPasswordRoute
-  '/routing-rules': typeof RoutingRulesRoute
   '/security': typeof SecurityRoute
   '/team-access': typeof TeamAccessRoute
 }
@@ -107,7 +100,6 @@ export interface FileRoutesByTo {
   '/reconciliation': typeof ReconciliationRoute
   '/recovery': typeof RecoveryRoute
   '/reset-password': typeof ResetPasswordRoute
-  '/routing-rules': typeof RoutingRulesRoute
   '/security': typeof SecurityRoute
   '/team-access': typeof TeamAccessRoute
 }
@@ -122,7 +114,6 @@ export interface FileRoutesById {
   '/reconciliation': typeof ReconciliationRoute
   '/recovery': typeof RecoveryRoute
   '/reset-password': typeof ResetPasswordRoute
-  '/routing-rules': typeof RoutingRulesRoute
   '/security': typeof SecurityRoute
   '/team-access': typeof TeamAccessRoute
 }
@@ -138,7 +129,6 @@ export interface FileRouteTypes {
     | '/reconciliation'
     | '/recovery'
     | '/reset-password'
-    | '/routing-rules'
     | '/security'
     | '/team-access'
   fileRoutesByTo: FileRoutesByTo
@@ -152,7 +142,6 @@ export interface FileRouteTypes {
     | '/reconciliation'
     | '/recovery'
     | '/reset-password'
-    | '/routing-rules'
     | '/security'
     | '/team-access'
   id:
@@ -166,7 +155,6 @@ export interface FileRouteTypes {
     | '/reconciliation'
     | '/recovery'
     | '/reset-password'
-    | '/routing-rules'
     | '/security'
     | '/team-access'
   fileRoutesById: FileRoutesById
@@ -181,7 +169,6 @@ export interface RootRouteChildren {
   ReconciliationRoute: typeof ReconciliationRoute
   RecoveryRoute: typeof RecoveryRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
-  RoutingRulesRoute: typeof RoutingRulesRoute
   SecurityRoute: typeof SecurityRoute
   TeamAccessRoute: typeof TeamAccessRoute
 }
@@ -251,13 +238,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/routing-rules': {
-      id: '/routing-rules'
-      path: '/routing-rules'
-      fullPath: '/routing-rules'
-      preLoaderRoute: typeof RoutingRulesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/security': {
       id: '/security'
       path: '/security'
@@ -285,7 +265,6 @@ const rootRouteChildren: RootRouteChildren = {
   ReconciliationRoute: ReconciliationRoute,
   RecoveryRoute: RecoveryRoute,
   ResetPasswordRoute: ResetPasswordRoute,
-  RoutingRulesRoute: RoutingRulesRoute,
   SecurityRoute: SecurityRoute,
   TeamAccessRoute: TeamAccessRoute,
 }

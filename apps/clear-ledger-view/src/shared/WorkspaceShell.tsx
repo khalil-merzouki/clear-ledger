@@ -8,7 +8,6 @@ import {
   Inbox,
   Landmark,
   Menu,
-  Route as RouteIcon,
   Users,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -32,7 +31,6 @@ const navSections = [
         label: 'Merchant settings',
         icon: Building2,
       },
-      { path: '/routing-rules', label: 'Routing rules', icon: RouteIcon },
       { path: '/team-access', label: 'Team access', icon: Users },
     ],
   },
@@ -94,8 +92,7 @@ export function WorkspaceShell({
             <div className="nav-section" key={section.label}>
               <p>{section.label}</p>
               {section.items.map(({ path, label, icon: Icon }) =>
-                (path === '/team-access' || path === '/routing-rules') &&
-                user.role !== 'admin' ? null : (
+                path === '/team-access' && user.role !== 'admin' ? null : (
                   <Link
                     key={path}
                     to={path}

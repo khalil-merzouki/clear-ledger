@@ -2,6 +2,7 @@ import { depositMigration } from '../deposit/migration'
 import { Pool, type QueryResultRow } from 'pg'
 import {
   activeReceivingAccountMigration,
+  currencyReceivingAccountMigration,
   merchantConfigurationMigration,
 } from '../merchant-configuration/migration'
 import { userManagementMigration } from './migrations/0001-user-management'
@@ -30,6 +31,7 @@ const migrations = [
     activeReceivingAccountMigration,
   ],
   ['0004-deposit-management', depositMigration],
+  ['0005-currency-receiving-accounts', currencyReceivingAccountMigration],
 ] as const
 
 export const openIdentityDatabase = () =>

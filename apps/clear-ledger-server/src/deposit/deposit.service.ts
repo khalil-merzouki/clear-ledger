@@ -92,21 +92,15 @@ export class DepositService {
             'A replacement must match the failed deposit’s order and customer references',
           )
       }
-      const route = await resolveReceivingAccount(db, merchant, {
-        currency: data.currency,
-        amount: data.amount,
-        trust: data.trust ?? undefined,
-      })
-      if (route.kind !== 'rule' && route.kind !== 'default')
+      const account = await resolveReceivingAccount(db, merchant, data.currency)
+      if (!account)
         throw new ConflictException(
-          route.kind === 'currency-disabled'
-            ? 'Currency is disabled'
-            : 'No eligible receiving account',
+          'Set up a current EUR receiving account before creating deposits',
         )
       const created = await db.query<DepositRow>(
         `
         INSERT INTO deposits (merchant_id, order_reference, customer_reference, trust, amount_minor, currency,
-          receiving_account_id, iban, bic, account_label, routing_rule_id, transfer_reference, replaces_id)
+          receiving_account_id, iban, bic, account_label, account_currency, transfer_reference, replaces_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING *
       `,
         [
@@ -116,11 +110,11 @@ export class DepositService {
           data.trust,
           data.amount,
           data.currency,
-          route.account.id,
-          route.account.iban,
-          route.account.bic,
-          route.account.label,
-          route.kind === 'rule' ? route.ruleId : null,
+          account.id,
+          account.iban,
+          account.bic,
+          account.label,
+          account.currency,
           'CL' + randomBytes(12).toString('hex').toUpperCase(),
           data.replacesDepositId ?? null,
         ],

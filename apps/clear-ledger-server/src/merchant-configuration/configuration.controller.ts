@@ -8,7 +8,6 @@ import {
   Param,
   Patch,
   Post,
-  Put,
   Req,
 } from '@nestjs/common'
 import { z } from 'zod'
@@ -21,11 +20,7 @@ import { IdentityService } from '../user-management/identity.service'
 import { input, secretSchema } from '../user-management/schemas'
 import { authConfiguration } from '../user-management/security'
 import { ConfigurationService } from './configuration.service'
-import {
-  configurationChangeSchema,
-  routingInputSchema,
-  type ConfigurationChange,
-} from './schemas'
+import { configurationChangeSchema, type ConfigurationChange } from './schemas'
 
 const mutationSchema = z.strictObject({
   change: configurationChangeSchema,
@@ -51,37 +46,6 @@ export class ConfigurationController {
   }
 
   @Header('Cache-Control', 'no-store')
-  @Post('routing-test')
-  async testRouting(@Req() request: IdentityRequest, @Body() body: unknown) {
-    requireSameOrigin(request, this.origin)
-    const session = await this.identity.session(sessionToken(request))
-    return this.configuration.testRouting(
-      session,
-      input(routingInputSchema, body),
-    )
-  }
-
-  @Header('Cache-Control', 'no-store')
-  @Patch('currencies/:currency')
-  currencyStatus(
-    @Req() request: IdentityRequest,
-    @Param('currency') currency: string,
-    @Body() body: unknown,
-  ) {
-    return this.mutate(request, currency, body, ['currency-status'])
-  }
-
-  @Header('Cache-Control', 'no-store')
-  @Put('currencies/:currency/default')
-  setDefault(
-    @Req() request: IdentityRequest,
-    @Param('currency') currency: string,
-    @Body() body: unknown,
-  ) {
-    return this.mutate(request, currency, body, ['set-default'])
-  }
-
-  @Header('Cache-Control', 'no-store')
   @Post('currencies/:currency/accounts')
   addAccount(
     @Req() request: IdentityRequest,
@@ -103,46 +67,14 @@ export class ConfigurationController {
       request,
       currency,
       body,
-      ['relabel-account', 'account-status'],
+      [
+        'relabel-account',
+        'replace-account',
+        'retire-account',
+        'select-account',
+      ],
       id,
     )
-  }
-
-  @Header('Cache-Control', 'no-store')
-  @Post('currencies/:currency/rules')
-  addRule(
-    @Req() request: IdentityRequest,
-    @Param('currency') currency: string,
-    @Body() body: unknown,
-  ) {
-    return this.mutate(request, currency, body, ['add-rule'])
-  }
-
-  @Header('Cache-Control', 'no-store')
-  @Patch('currencies/:currency/rules/:id')
-  updateRule(
-    @Req() request: IdentityRequest,
-    @Param('currency') currency: string,
-    @Param('id') id: string,
-    @Body() body: unknown,
-  ) {
-    return this.mutate(
-      request,
-      currency,
-      body,
-      ['edit-rule', 'rule-status'],
-      id,
-    )
-  }
-
-  @Header('Cache-Control', 'no-store')
-  @Put('currencies/:currency/rule-order')
-  reorderRules(
-    @Req() request: IdentityRequest,
-    @Param('currency') currency: string,
-    @Body() body: unknown,
-  ) {
-    return this.mutate(request, currency, body, ['rule-order'])
   }
 
   private async mutate(
@@ -155,12 +87,7 @@ export class ConfigurationController {
     requireSameOrigin(request, this.origin)
     const session = await this.identity.session(sessionToken(request))
     const { change, grant } = input(mutationSchema, body)
-    const target =
-      'ruleId' in change
-        ? change.ruleId
-        : 'accountId' in change
-          ? change.accountId
-          : undefined
+    const target = 'accountId' in change ? change.accountId : undefined
     if (
       change.currency !== currency ||
       !kinds.includes(change.kind) ||
