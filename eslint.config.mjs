@@ -6,7 +6,6 @@ import tseslint from 'typescript-eslint'
 export default tseslint.config(
   {
     ignores: [
-      'clearledger-app/**',
       '**/dist/**',
       '**/coverage/**',
       '**/test-results/**',

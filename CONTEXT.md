@@ -13,6 +13,12 @@ A separate deposit opened after an earlier deposit fails. The failed deposit ret
 **Customer reference**  
 An opaque merchant-assigned identifier that links a customer's deposits within that merchant. The merchant maintains the customer record.
 
+**Deposit update**  
+The newest event in a deposit's activity history, whether caused by a merchant user, the Merchant API, or automated processing.
+
+**Deposit updater**  
+The actor recorded for the newest deposit event, shown as a person's name or email, Merchant API, proof assessment bot, or System.
+
 **Customer trust level**  
 The merchant's assessment of a customer, supplied for a specific deposit. ClearLedger uses the supplied value for routing and proof policy and records it with the deposit.
 

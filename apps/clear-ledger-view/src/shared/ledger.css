@@ -491,6 +491,21 @@ svg {
 .drawer-activity-link:hover {
   background: var(--accent-soft);
 }
+.text-button:disabled {
+  cursor: progress;
+  opacity: 1;
+}
+.refresh-spinner {
+  display: inline-block;
+  vertical-align: -3px;
+  margin-right: 5px;
+  animation: refresh-spin 0.8s linear infinite;
+}
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .filters {
   padding: 5px 17px 14px;
 }
@@ -734,39 +749,7 @@ svg {
   font-weight: 450;
 }
 .customer-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   font-weight: 560;
-}
-.customer-avatar {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  font-size: 0.63rem;
-  font-weight: 760;
-}
-.avatar-0 {
-  background: #234269;
-  color: #b9d9ff;
-}
-.avatar-1 {
-  background: #3b3155;
-  color: #dbc9ff;
-}
-.avatar-2 {
-  background: #234138;
-  color: #a6eacb;
-}
-.avatar-3 {
-  background: #433521;
-  color: #f5d6a1;
-}
-.avatar-4 {
-  background: #492e43;
-  color: #f9c0de;
 }
 .money {
   font-weight: 710;
@@ -959,14 +942,6 @@ svg {
   line-height: 1.1;
   letter-spacing: -0.055em;
 }
-.drawer-customer {
-  color: var(--muted);
-  font-size: 0.9rem;
-  margin-top: 5px;
-}
-.drawer-customer span {
-  padding-inline: 3px;
-}
 .drawer-actions {
   margin-top: 15px;
   flex-wrap: wrap;
@@ -1063,6 +1038,37 @@ svg {
   overflow-wrap: anywhere;
   font-size: 0.85rem;
   font-weight: 630;
+}
+.field .copy-field-value {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.copy-field-value > span {
+  min-width: 0;
+  flex: 1;
+}
+.copy-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-top: -4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--accent);
+  background: var(--soft);
+}
+.copy-button:hover {
+  background: var(--accent-soft);
+}
+.copy-feedback {
+  display: block;
+  margin-top: 3px;
+  color: var(--success);
+  font-size: 0.72rem;
+  font-weight: 600;
 }
 .field code {
   font-size: 0.83rem;
@@ -1227,9 +1233,6 @@ svg {
   .deposit-table td {
     padding-inline: 8px;
   }
-  .customer-avatar {
-    display: none;
-  }
 }
 @media (max-width: 1030px) {
   .app {
@@ -1331,10 +1334,7 @@ svg {
     padding-inline: 10px;
   }
   .deposit-table[aria-label='Deposits'] {
-    min-width: 0;
-  }
-  .deposit-table :is(.col-account, .col-createdAt, .col-open) {
-    display: none;
+    min-width: 970px;
   }
   .deposit-table th:first-child,
   .deposit-table td:first-child {
@@ -1352,11 +1352,6 @@ svg {
   .drawer-header,
   .drawer-scroll {
     padding-inline: 14px;
-  }
-}
-@media (max-width: 420px) {
-  .deposit-table .col-customer {
-    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1643,9 +1638,6 @@ svg {
 }
 .secret-value,
 .drawer .field dd {
-  overflow-wrap: anywhere;
-}
-.drawer-customer {
   overflow-wrap: anywhere;
 }
 .drawer .assessment + .assessment {

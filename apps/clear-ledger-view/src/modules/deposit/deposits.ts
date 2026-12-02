@@ -29,6 +29,12 @@ export const formatMoney = (amount: string, currency: string) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(
     Number(amount),
   )
+export const formatTableMoney = (amount: string, currency: string) =>
+  new Intl.NumberFormat('en-GB', {
+    style: 'currency',
+    currency,
+    currencyDisplay: 'narrowSymbol',
+  }).format(Number(amount))
 export const formatDate = (timestamp: string) =>
   new Intl.DateTimeFormat('en-GB', {
     day: 'numeric',

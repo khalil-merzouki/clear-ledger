@@ -212,11 +212,25 @@ export class DepositService {
       : undefined
     params.push(filters.limit + 1, (filters.page - 1) * filters.limit)
     const result = await this.db.query<
-      DepositRow & { review_ready: boolean; total: number }
+      DepositRow & {
+        review_ready: boolean
+        total: number
+        last_updated_at: Date
+        last_updated_by: string
+      }
     >(
       `
-      SELECT d.*, ${reviewCondition} AS review_ready, count(*) OVER ()::int AS total
-      FROM deposits d WHERE ${where.join(' AND ')} ORDER BY ${order} ${filters.direction === 'asc' ? 'ASC' : 'DESC'}, d.id
+      SELECT d.*, ${reviewCondition} AS review_ready, count(*) OVER ()::int AS total,
+        COALESCE(latest_event.created_at, d.created_at) AS last_updated_at,
+        COALESCE(latest_event.actor, 'System') AS last_updated_by
+      FROM deposits d
+      LEFT JOIN LATERAL (
+        SELECT e.actor, e.created_at
+        FROM deposit_events e
+        WHERE e.merchant_id = d.merchant_id AND e.deposit_id = d.id
+        ORDER BY e.id DESC LIMIT 1
+      ) latest_event ON true
+      WHERE ${where.join(' AND ')} ORDER BY ${order} ${filters.direction === 'asc' ? 'ASC' : 'DESC'}, d.id
       LIMIT $${params.length - 1} OFFSET $${params.length}
     `,
       params,
@@ -225,7 +239,13 @@ export class DepositService {
     return {
       items: rows.map((row) => ({
         ...publicDeposit(row),
-        ...(operator ? { reviewReady: row.review_ready } : {}),
+        ...(operator
+          ? {
+              reviewReady: row.review_ready,
+              lastUpdatedAt: row.last_updated_at,
+              lastUpdatedBy: row.last_updated_by,
+            }
+          : {}),
       })),
       hasNext: result.rows.length > filters.limit,
       total: rows[0]?.total ?? 0,

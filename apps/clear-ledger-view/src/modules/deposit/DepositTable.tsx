@@ -13,7 +13,7 @@ import {
   type Table,
 } from '@tanstack/react-table'
 import type { Deposit } from './deposit-schema'
-import { formatDate, formatMoney, formatTime } from './deposits'
+import { formatDate, formatTableMoney, formatTime } from './deposits'
 import { Status } from './DepositDetail'
 
 declare module '@tanstack/react-table' {
@@ -30,59 +30,59 @@ export const columns: ColumnDef<Deposit>[] = [
       <>
         <button
           className="deposit-id"
+          title={row.original.id}
           onClick={(event) => {
             event.stopPropagation()
             table.options.meta?.open(row.original)
           }}
         >
-          {row.original.instructions.reference}
+          {row.original.id.length > 12
+            ? `${row.original.id.slice(0, 12)}...`
+            : row.original.id}
         </button>
-        <span className="cell-sub">{row.original.orderReference}</span>
       </>
     ),
   },
   {
-    id: 'customer',
-    accessorKey: 'customerReference',
-    header: 'Customer',
+    accessorKey: 'state',
+    header: 'Status',
     cell: ({ row }) => (
-      <div className="customer-cell">
-        <span
-          aria-hidden="true"
-          className={`customer-avatar avatar-${row.original.customerReference.length % 5}`}
-        >
-          {row.original.customerReference.slice(0, 2).toUpperCase()}
-        </span>
-        <span>{row.original.customerReference}</span>
-      </div>
+      <>
+        <Status state={row.original.state} />
+        {row.original.state === 'created' && row.original.reviewReady && (
+          <span className="cell-sub review-cue">Proof review</span>
+        )}
+      </>
     ),
   },
   {
     accessorKey: 'amount',
-    header: 'Expected amount',
+    header: 'Amount',
     cell: ({ row }) => {
       const { amount, currency } = row.original
       return (
         <>
-          <strong className="money">{formatMoney(amount, currency)}</strong>
+          <strong className="money">
+            {formatTableMoney(amount, currency)}
+          </strong>
           <span className="cell-sub">{currency}</span>
         </>
       )
     },
   },
   {
-    accessorKey: 'state',
-    header: 'Status',
-    cell: ({ row }) => {
-      const { state, reviewReady } = row.original
-      const cue = state === 'created' && reviewReady ? 'Proof review' : null
-      return (
-        <>
-          <Status state={state} />
-          {cue && <span className="cell-sub review-cue">{cue}</span>}
-        </>
-      )
-    },
+    id: 'customer',
+    accessorKey: 'customerReference',
+    header: 'Customer reference',
+    cell: ({ row }) => (
+      <div className="customer-cell">
+        <span title={row.original.customerReference}>
+          {row.original.customerReference.length > 12
+            ? `${row.original.customerReference.slice(0, 12)}...`
+            : row.original.customerReference}
+        </span>
+      </div>
+    ),
   },
   {
     accessorFn: (deposit) => deposit.instructions.label,
@@ -113,11 +113,39 @@ export const columns: ColumnDef<Deposit>[] = [
     ),
   },
   {
+    accessorKey: 'lastUpdatedAt',
+    header: 'Last updated',
+    enableSorting: false,
+    cell: ({ row }) => {
+      const timestamp = row.original.lastUpdatedAt ?? row.original.createdAt
+      return (
+        <>
+          <span>{formatDate(timestamp)}</span>
+          <span className="cell-sub">{formatTime(timestamp)}</span>
+        </>
+      )
+    },
+  },
+  {
+    accessorKey: 'lastUpdatedBy',
+    header: 'Last updated by',
+    enableSorting: false,
+    cell: ({ row }) => <span>{actorLabel(row.original.lastUpdatedBy)}</span>,
+  },
+  {
     id: 'open',
     enableSorting: false,
     cell: () => <ChevronRight size={16} aria-hidden="true" />,
   },
 ]
+
+function actorLabel(actor?: string) {
+  if (!actor) return 'System'
+  if (actor.startsWith('api:')) return 'Merchant API'
+  if (actor === 'proof-assessment') return 'Proof assessment bot'
+  if (actor.includes('@')) return actor
+  return 'System'
+}
 
 export function DepositTable({
   table,
@@ -169,8 +197,13 @@ export function DepositTable({
                           )}
                           <Icon size={13} />
                         </button>
-                      ) : (
+                      ) : header.column.id === 'open' ? (
                         <span className="sr-only">Open details</span>
+                      ) : (
+                        flexRender(
+                          header.column.columnDef.header,
+                          header.getContext(),
+                        )
                       )}
                     </th>
                   )
