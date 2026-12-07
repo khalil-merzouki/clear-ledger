@@ -157,6 +157,7 @@ export class ConfigurationService {
       ])
       const actor = await lockSession(db, session)
       requireAdmin(actor)
+      if (actor.is_demo) throw forbidden()
       const merchant = actor.merchant_id
       const [current] = await readConfiguration(db, merchant, [change.currency])
       if (current.revision !== change.revision)

@@ -26,6 +26,8 @@ export const merchantUser = z.object({
 export type MerchantUser = z.infer<typeof merchantUser>
 export const sessionSchema = merchantUser.extend({
   merchant: z.object({ id: z.uuid(), name: z.string() }),
+  isDemo: z.boolean().default(false),
+  demoExpiresAt: z.string().nullable().optional(),
 })
 export type Session = z.infer<typeof sessionSchema>
 
@@ -33,6 +35,10 @@ export const deliverySchema = z.object({ delivery: z.enum(['sent', 'retry']) })
 export const challengeSchema = z.object({ id: z.uuid() })
 export const stepEmailSchema = challengeSchema.extend({
   delivery: deliverySchema.shape.delivery,
+  demoCode: z
+    .string()
+    .regex(/^[0-9]{6}$/)
+    .optional(),
 })
 const isBrowserOptions = (value: unknown) =>
   typeof value === 'object' &&
@@ -84,6 +90,7 @@ export type DepositSensitive =
 
 export type Operation =
   | { kind: 'deposit-sensitive'; change: DepositSensitive }
+  | { kind: 'demo-role'; role: Role }
   | { kind: 'merchant-configuration'; change: ConfigurationChange }
   | { kind: 'invite-admin'; email: string }
   | { kind: 'change-role'; userId: string; role: Role }
@@ -110,15 +117,20 @@ export async function api<T = unknown>(
     signal?: AbortSignal
   } = {},
 ): Promise<T> {
+  const headers = new Headers()
+  if (options.body !== undefined)
+    headers.set('Content-Type', 'application/json')
+  if (
+    typeof window !== 'undefined' &&
+    window.sessionStorage.getItem('clearledger_demo_mode') === 'true'
+  )
+    headers.set('X-ClearLedger-Demo-Session', 'true')
   const response = await fetch(`/api/${path}`, {
     method: options.method ?? 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
     signal: options.signal,
-    headers:
-      options.body === undefined
-        ? undefined
-        : { 'Content-Type': 'application/json' },
+    headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   })
   const body: unknown = await response.json().catch(() => null)

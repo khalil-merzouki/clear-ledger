@@ -14,6 +14,7 @@ import {
 import { useState } from 'react'
 import { message, type Session } from '../modules/user-management/api'
 import { roleLabels, useSession } from '../modules/user-management/session'
+import { DemoToolbar } from './DemoToolbar'
 
 const navSections = [
   {
@@ -94,8 +95,21 @@ export function WorkspaceShell({
             <div className="nav-section" key={section.label}>
               <p>{section.label}</p>
               {section.items.map(({ path, label, icon: Icon }) =>
-                (path === '/team-access' || path === '/routing-rules') &&
-                user.role !== 'admin' ? null : (
+                (path === '/team-access' ||
+                  path === '/routing-rules' ||
+                  path === '/merchant-settings') &&
+                (user.role !== 'admin' || user.isDemo) ? (
+                  <div
+                    className="nav-disabled"
+                    key={path}
+                    aria-disabled="true"
+                    title="Not available in demo"
+                  >
+                    <Icon size={18} />
+                    <span>{label}</span>
+                    <small>Not available</small>
+                  </div>
+                ) : (
                   <Link
                     key={path}
                     to={path}
@@ -117,47 +131,53 @@ export function WorkspaceShell({
           <details className="profile">
             <summary>
               <span className="profile-avatar">
-                {user.email.slice(0, 2).toUpperCase()}
+                {user.isDemo ? 'DE' : user.email.slice(0, 2).toUpperCase()}
               </span>
               <span className="profile-name">
-                <strong>{user.email}</strong>
+                <strong>{user.isDemo ? 'Demo operator' : user.email}</strong>
                 <small>{roleLabels[user.role]}</small>
               </span>
               <ChevronsUpDown size={15} />
             </summary>
             <div className="role-options">
-              <Link
-                to="/security"
-                onClick={(event) => {
-                  const details = event.currentTarget.closest('details')
-                  if (details) details.open = false
-                  closeMenu()
-                }}
-              >
-                Security settings
-              </Link>
-              <button
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true)
-                  setError('')
-                  try {
-                    await signOut()
-                  } catch (failure) {
-                    setError(message(failure))
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-              >
-                Sign out
-              </button>
+              {!user.isDemo && (
+                <>
+                  <Link
+                    to="/security"
+                    onClick={(event) => {
+                      const details = event.currentTarget.closest('details')
+                      if (details) details.open = false
+                      closeMenu()
+                    }}
+                  >
+                    Security settings
+                  </Link>
+                  <button
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true)
+                      setError('')
+                      try {
+                        await signOut()
+                      } catch (failure) {
+                        setError(message(failure))
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                  >
+                    Sign out
+                  </button>
+                </>
+              )}
+              {user.isDemo && <p>Demo data resets when this session ends.</p>}
               {error && <p role="alert">{error}</p>}
             </div>
           </details>
         </div>
       </aside>
       <div className="min-w-0">
+        {user.isDemo && <DemoToolbar />}
         <header className="topbar">
           <div className="breadcrumb">
             <button

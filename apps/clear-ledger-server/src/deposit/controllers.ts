@@ -302,9 +302,10 @@ export class DepositOperationsController {
     @Req() request: IdentityRequest,
     @Param('id') id: string,
     @Param('proof') proof: string,
+    @Query('demo') demo?: string,
   ) {
     const result = await this.proofs.download(
-      await this.session(request),
+      await this.identity.session(sessionToken(request, demo === '1')),
       input(idSchema, id),
       input(idSchema, proof),
     )

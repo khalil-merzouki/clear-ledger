@@ -431,6 +431,8 @@ export class DepositService {
     return transaction(this.db, async (db) => {
       const actor = await lockSession(db, session)
       if (actor.role === 'agent') throw forbidden()
+      if (actor.is_demo && change.action !== 'resolve-receipt')
+        throw forbidden()
       // Receipt modifications lock the receipt before the deposit, as the worker does.
       let receipt: ReceiptRow | undefined
       if (change.action === 'resolve-receipt') {

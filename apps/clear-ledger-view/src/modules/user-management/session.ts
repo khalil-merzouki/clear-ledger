@@ -6,6 +6,8 @@ type SessionState = {
   status: 'loading' | 'ready' | 'error'
   refresh: () => Promise<Session | null>
   signOut: () => Promise<void>
+  setUser: (user: Session) => void
+  clearUser: () => void
 }
 
 let generation = 0
@@ -33,6 +35,8 @@ export const useSession = create<SessionState>((set) => ({
     generation++
     set({ user: null, status: 'ready' })
   },
+  setUser: (user) => set({ user, status: 'ready' }),
+  clearUser: () => set({ user: null, status: 'ready' }),
 }))
 
 export const roleLabels = {

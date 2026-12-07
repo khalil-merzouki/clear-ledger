@@ -86,6 +86,7 @@ export const operationSchema = z.discriminatedUnion('kind', [
     userId: idSchema,
   }),
   z.object({ kind: z.literal('change-password') }),
+  z.object({ kind: z.literal('demo-role'), role: roleSchema }),
   z.object({ kind: z.literal('add-passkey'), label: labelSchema }),
   z.object({ kind: z.literal('remove-passkey'), credentialId }),
 ])

@@ -31,6 +31,8 @@ import {
 import { ConfigurationController } from './merchant-configuration/configuration.controller'
 import { ConfigurationService } from './merchant-configuration/configuration.service'
 import { redisConnection } from './config'
+import { DemoController } from './demo/demo.controller'
+import { DemoService } from './demo/demo.service'
 
 const POSTGRES = Symbol('PostgreSQL')
 const CACHE = Symbol('Redis')
@@ -129,6 +131,7 @@ export class HealthController {
     ConfigurationController,
     DepositOperationsController,
     MerchantDepositController,
+    DemoController,
   ],
   providers: [
     Dependencies,
@@ -144,6 +147,7 @@ export class HealthController {
       inject: [DATABASE],
       useFactory: (pool: IdentityDatabase) => new IdentityService(pool),
     },
+    DemoService,
     { provide: POSTGRES, useFactory: createPostgres },
     { provide: CACHE, useFactory: createCache },
   ],

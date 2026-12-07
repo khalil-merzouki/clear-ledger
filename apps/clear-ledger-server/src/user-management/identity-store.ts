@@ -18,7 +18,12 @@ export type User = {
   password_hash: string | null
   auth_version: number
 }
-export type Session = User & { merchant_name: string; session_digest: string }
+export type Session = User & {
+  merchant_name: string
+  session_digest: string
+  is_demo: boolean
+  demo_expires_at: Date | null
+}
 export type Challenge = {
   id: string
   kind: string
@@ -49,6 +54,8 @@ export const publicUser = ({ id, email, role, status }: User) => ({
 export const publicSession = (user: Session) => ({
   ...publicUser(user),
   merchant: { id: user.merchant_id, name: user.merchant_name },
+  isDemo: user.is_demo,
+  demoExpiresAt: user.demo_expires_at?.toISOString() ?? null,
 })
 export const invalidSignIn = () =>
   new UnauthorizedException('Sign-in could not be verified')
@@ -81,23 +88,31 @@ export function requireActive(user: User | undefined): User {
 
 export async function getSession(db: Db, rawToken?: string, touch = true) {
   if (!rawToken || !/^[A-Za-z0-9_-]{43}$/.test(rawToken)) throw invalidSignIn()
-  const result = await db.query<Session>(
+  const result = await db.query<
+    Omit<Session, 'role'> & { role: Role; demo_role: Role | null }
+  >(
     `
     WITH touched AS (
-      ${touch ? 'UPDATE user_sessions s SET last_seen_at = now() FROM merchant_users u WHERE' : 'SELECT s.user_id, s.digest FROM user_sessions s JOIN merchant_users u ON u.id = s.user_id WHERE'}
+      ${touch ? 'UPDATE user_sessions s SET last_seen_at = now() FROM merchant_users u WHERE' : 'SELECT s.user_id, s.digest, s.is_demo, s.demo_role, s.last_seen_at, s.created_at FROM user_sessions s JOIN merchant_users u ON u.id = s.user_id WHERE'}
        s.digest = $1 AND u.id = s.user_id AND u.status = 'active'
-         AND s.last_seen_at > now() - $2 * interval '1 minute'
-         AND s.created_at > now() - $3 * interval '1 hour'
-       ${touch ? 'RETURNING s.user_id, s.digest' : ''}
+         AND s.last_seen_at > now() - CASE WHEN s.is_demo THEN 30 ELSE $2 END * interval '1 minute'
+         AND (s.is_demo OR s.created_at > now() - $3 * interval '1 hour')
+       ${touch ? 'RETURNING s.user_id, s.digest, s.is_demo, s.demo_role, s.last_seen_at, s.created_at' : ''}
     )
-    SELECT u.*, m.name AS merchant_name, touched.digest AS session_digest
+    SELECT u.id, u.merchant_id, u.email,
+      CASE WHEN touched.is_demo THEN COALESCE(touched.demo_role, u.role) ELSE u.role END AS role,
+      u.status, u.password_hash, u.auth_version,
+      m.name AS merchant_name, touched.digest AS session_digest,
+      touched.is_demo,
+      CASE WHEN touched.is_demo THEN touched.last_seen_at + interval '30 minutes' END AS demo_expires_at
       FROM touched JOIN merchant_users u ON u.id = touched.user_id
       JOIN merchants m ON m.id = u.merchant_id
   `,
     [digest(rawToken), policy.idleMinutes, policy.sessionHours],
   )
-  if (!result.rows[0]) throw invalidSignIn()
-  return result.rows[0]
+  const row = result.rows[0]
+  if (!row) throw invalidSignIn()
+  return row
 }
 
 export async function newSession(db: Db, user: User) {
@@ -213,6 +228,8 @@ export function operationKey(operation: Operation) {
       return `${operation.kind}:${operation.credentialId}`
     case 'change-password':
       return operation.kind
+    case 'demo-role':
+      return `${operation.kind}:${operation.role}`
   }
 }
 
@@ -265,17 +282,23 @@ export async function lockSession(
   session: Session,
 ): Promise<Session> {
   const user = requireActive(await lockUser(db, session.id))
-  const result = await db.query(
+  const result = await db.query<{ is_demo: boolean; demo_role: Role | null }>(
     `
-    SELECT 1 FROM user_sessions WHERE digest = $1 AND user_id = $2
-      AND last_seen_at > now() - $3 * interval '1 minute'
-      AND created_at > now() - $4 * interval '1 hour'
+    SELECT is_demo, demo_role FROM user_sessions WHERE digest = $1 AND user_id = $2
+      AND last_seen_at > now() - CASE WHEN is_demo THEN 30 ELSE $3 END * interval '1 minute'
+      AND (is_demo OR created_at > now() - $4 * interval '1 hour')
     FOR UPDATE
   `,
     [session.session_digest, user.id, policy.idleMinutes, policy.sessionHours],
   )
-  if (!result.rowCount) throw invalidSignIn()
-  return { ...session, ...user }
+  const active = result.rows[0]
+  if (!active) throw invalidSignIn()
+  return {
+    ...session,
+    ...user,
+    role: active.is_demo ? (active.demo_role ?? session.role) : user.role,
+    is_demo: active.is_demo,
+  }
 }
 
 export function requireAdmin(user: User) {
