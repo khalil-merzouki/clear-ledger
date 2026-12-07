@@ -10,6 +10,7 @@ import {
   stepEmailSchema,
   type Operation,
 } from './api'
+import { useSession } from './session'
 
 export type VerifiedAction = {
   title: string
@@ -25,7 +26,9 @@ export function StepUp({
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const isDemo = useSession((state) => state.user?.isDemo ?? false)
   const [challenge, setChallenge] = useState('')
+  const [demoCode, setDemoCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -39,6 +42,27 @@ export function StepUp({
       if (opener instanceof HTMLElement) opener.focus()
     }
   }, [])
+
+  useEffect(() => {
+    if (!isDemo) return
+    let active = true
+    void post(
+      'auth/step-up/start',
+      { operation: action.operation, method: 'email' },
+      stepEmailSchema,
+    )
+      .then((result) => {
+        if (!active) return
+        setChallenge(result.id)
+        setDemoCode(result.demoCode ?? '')
+      })
+      .catch((failure) => {
+        if (active) setError(message(failure))
+      })
+    return () => {
+      active = false
+    }
+  }, [action.operation, isDemo])
 
   async function run(operation: () => Promise<void>) {
     setBusy(true)
@@ -93,7 +117,9 @@ export function StepUp({
       }}
     >
       <div className="identity-dialog-heading">
-        <h2 id="step-title">Verify your identity</h2>
+        <h2 id="step-title">
+          {isDemo ? 'Demo confirmation — simulated' : 'Verify your identity'}
+        </h2>
         <button
           className="icon-button"
           aria-label="Close verification"
@@ -104,6 +130,12 @@ export function StepUp({
         </button>
       </div>
       <p>{action.title}</p>
+      {isDemo && (
+        <p>
+          This action would normally be confirmed by email. This demo code is
+          simulated; no email is sent and your identity is not verified.
+        </p>
+      )}
       {challenge ? (
         <form className="identity-form" onSubmit={verifyEmail}>
           <label>
@@ -115,33 +147,39 @@ export function StepUp({
               autoComplete="one-time-code"
               pattern="[0-9]{6}"
               maxLength={6}
+              value={isDemo ? demoCode : undefined}
+              readOnly={isDemo}
             />
           </label>
           <button className="button primary" disabled={busy}>
-            Verify and continue
+            {isDemo ? 'Confirm demo action' : 'Verify and continue'}
           </button>
-          <button
-            className="button"
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const result = await post(
-                  'auth/step-up/resend',
-                  { id: challenge },
-                  deliverySchema,
-                )
-                setNotice(
-                  result.delivery === 'sent'
-                    ? 'A replacement code was sent.'
-                    : 'Code unavailable. Wait 60 seconds or start verification again.',
-                )
-              })
-            }
-          >
-            Resend code
-          </button>
+          {!isDemo && (
+            <button
+              className="button"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const result = await post(
+                    'auth/step-up/resend',
+                    { id: challenge },
+                    deliverySchema,
+                  )
+                  setNotice(
+                    result.delivery === 'sent'
+                      ? 'A replacement code was sent.'
+                      : 'Code unavailable. Wait 60 seconds or start verification again.',
+                  )
+                })
+              }
+            >
+              Resend code
+            </button>
+          )}
         </form>
+      ) : isDemo ? (
+        <p role="status">Preparing simulated confirmation…</p>
       ) : (
         <div className="identity-form">
           <button

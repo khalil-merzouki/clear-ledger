@@ -27,6 +27,14 @@ ClearLedger models these steps explicitly so that a submitted screenshot is evid
 
 ## Product capabilities
 
+### Public landing page and interactive demo
+
+- The public home page offers a primary path into the registration-free demo and a separate sign-in path to the authenticated backoffice.
+- The demo runs in the same deployment with a dedicated, isolated merchant workspace per browser session. It starts as an admin and includes a synthetic user, EUR and USD receiving accounts, and deposits covering proof review, a matched receipt, and a discrepancy.
+- Demo users can switch the effective session role among agent, supervisor, and admin to explore server-enforced permissions. Role switches use a simulated confirmation code; no email is sent.
+- The demo allows exploration and selected actions on seeded deposits. It blocks creating deposits or accounts, inviting or changing users, uploading arbitrary proofs, and changing merchant configuration or credentials.
+- Demo sessions expire after 30 minutes of inactivity. Users can restart the demo to restore its seed data. Demo content is synthetic and cannot move money.
+
 ### Merchant deposit API
 
 - Create deposits with an amount, supported currency, merchant order reference, customer reference, and optional trust value.
@@ -172,7 +180,7 @@ curl -fsS http://localhost:8080/api/health
 docker compose exec worker node dist/smoke-queue.js
 ```
 
-Open [http://localhost:8080](http://localhost:8080) for the backoffice. Mailpit is available at [http://localhost:8025](http://localhost:8025). The readiness endpoint returns database and Redis status. The queue smoke check verifies that a BullMQ worker can process a job.
+Open [http://localhost:8080](http://localhost:8080) for the public landing page. Choose **Try the demo** for the isolated interactive demo, or **Sign in** for the authenticated backoffice. Mailpit is available at [http://localhost:8025](http://localhost:8025). The readiness endpoint returns database and Redis status. The queue smoke check verifies that a BullMQ worker can process a job.
 
 To stop the services while retaining local data, run:
 
@@ -188,7 +196,11 @@ docker compose down --volumes
 
 The Compose credentials and localhost endpoints are for local development only.
 
-### Provision the demo admin
+### Provision a merchant admin
+
+With Compose running, run `bash script/onboarding.sh` and enter a merchant name, a unique slug, and the admin's email. If you started Compose with a custom project name or Docker context, set `COMPOSE_PROJECT_NAME` or `DOCKER_CONTEXT` to match. Open the activation email in Mailpit, set the password, and sign in.
+
+To provision the predefined Northstar test admin, run:
 
 ```sh
 docker compose exec server pnpm provision:demo

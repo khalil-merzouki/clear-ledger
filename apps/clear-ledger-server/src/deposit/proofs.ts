@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -163,6 +164,14 @@ export class ProofService {
       [session.merchant_id, deposit, proof],
     )
     if (!result.rows[0]) throw new NotFoundException('Proof unavailable')
+    if (session.is_demo) {
+      return {
+        type: 'application/pdf',
+        bytes: Buffer.from(
+          '%PDF-1.1\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Contents 4 0 R >>endobj\n4 0 obj<< /Length 76 >>stream\nBT /F1 14 Tf 24 72 Td (SYNTHETIC CLEARLEDGER DEMO) Tj 0 -24 Td (No payment was made.) Tj ET\nendstream endobj\ntrailer<< /Root 1 0 R >>\n%%EOF',
+        ),
+      }
+    }
     return {
       type: result.rows[0].content_type,
       bytes: await this.storage.get(proofObject(proof)),
@@ -172,6 +181,8 @@ export class ProofService {
   async retry(session: Session, deposit: string, proof: string) {
     return transaction(this.db, async (db) => {
       const actor = await lockSession(db, session)
+      if (actor.is_demo)
+        throw new ForbiddenException('Proof retry is unavailable in the demo')
       await depositById(db, actor.merchant_id, deposit, true)
       const result = await db.query(
         `

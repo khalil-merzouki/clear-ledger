@@ -119,6 +119,7 @@ export function DepositDetail({
   const copyTimer = useRef<number | null>(null)
   const { change, invalidate } = useDepositUpdates()
   const role = useSession((state) => state.user?.role)
+  const isDemo = useSession((state) => state.user?.isDemo ?? false)
   const elevated = role === 'supervisor' || role === 'admin'
   const endpoint = `operations/deposits/${id}`
 
@@ -569,7 +570,7 @@ export function DepositDetail({
                       <p>
                         <a
                           className="text-button"
-                          href={`/api/${endpoint}/proofs/${proof.id}/download`}
+                          href={`/api/${endpoint}/proofs/${proof.id}/download${isDemo ? '?demo=1' : ''}`}
                         >
                           Download proof
                         </a>

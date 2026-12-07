@@ -1,7 +1,6 @@
 import { useState, type ReactNode, type RefObject } from 'react'
 import {
   CalendarDays,
-  ChevronDown,
   ListFilter,
   Search,
   SlidersHorizontal,
@@ -46,7 +45,6 @@ function FilterSelect({
       >
         {children}
       </select>
-      <ChevronDown size={15} className="select-chevron" />
     </label>
   )
 }

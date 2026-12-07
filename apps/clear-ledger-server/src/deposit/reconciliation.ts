@@ -73,6 +73,7 @@ export class ReconciliationService {
     actor: { key: Principal } | { session: Session },
     input: ReceiptInput,
   ) {
+    if ('session' in actor && actor.session.is_demo) throw forbidden()
     if (!simulationEnabled()) throw forbidden()
     return transaction(this.db, async (db) => {
       let merchant: string
@@ -83,6 +84,7 @@ export class ReconciliationService {
         author = `simulator:${actor.key.id}`
       } else {
         const user = await lockSession(db, actor.session)
+        if (user.is_demo) throw forbidden()
         if (user.role === 'agent') throw forbidden()
         merchant = user.merchant_id
         author = user.email
@@ -153,6 +155,7 @@ export class ReconciliationService {
   ) {
     return transaction(this.db, async (db) => {
       const actor = await lockSession(db, session)
+      if (actor.is_demo) throw forbidden()
       if (actor.role === 'agent') throw forbidden()
       await checkGrant(
         db,
@@ -184,6 +187,7 @@ export class ReconciliationService {
   async requeue(session: Session, id: string) {
     return transaction(this.db, async (db) => {
       const actor = await lockSession(db, session)
+      if (actor.is_demo) throw forbidden()
       if (actor.role === 'agent') throw forbidden()
       const changed = await db.query(
         `

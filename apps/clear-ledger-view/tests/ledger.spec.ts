@@ -190,7 +190,7 @@ test('searches persisted deposits by transfer reference with the keyboard and sh
 }) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   const queries = await workspace(page)
-  await page.goto('/')
+  await page.goto('/deposits')
   await expect(page).toHaveURL(/\/deposits$/)
   const search = page.getByRole('searchbox')
   await expect(search).toBeVisible()
@@ -330,7 +330,7 @@ test('protects administration screens from agents', async ({ page }) => {
   await mockSession(page, demoSession)
   await page.goto('/team-access')
   await expect(page.getByText('Admin access required')).toBeVisible()
-  await page.getByRole('link', { name: 'Merchant settings' }).click()
+  await page.goto('/merchant-settings')
   await expect(
     page.getByRole('heading', { name: 'Admin access required' }),
   ).toBeVisible()

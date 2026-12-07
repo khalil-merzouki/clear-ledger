@@ -13,6 +13,8 @@ import { WorkspaceShell } from '../shared/WorkspaceShell'
 
 export const Route = createRootRoute({ component: Root })
 const publicPaths = new Set([
+  '/',
+  '/demo',
   '/login',
   '/activate',
   '/forgot-password',
@@ -48,7 +50,28 @@ function Root() {
         </button>
       </AuthCard>
     )
-  if (!user) return <Navigate to="/login" replace />
+  if (!user)
+    return (
+      <Navigate
+        to={
+          typeof window !== 'undefined' &&
+          window.sessionStorage.getItem('clearledger_demo_mode') === 'true'
+            ? '/demo'
+            : '/login'
+        }
+        replace
+      />
+    )
+  if (
+    user.isDemo &&
+    [
+      '/merchant-settings',
+      '/routing-rules',
+      '/team-access',
+      '/security',
+    ].includes(pathname)
+  )
+    return <Navigate to="/deposits" replace />
   return <TenantWorkspace pathname={pathname} user={user} />
 }
 
@@ -61,6 +84,7 @@ function TenantWorkspace({
 }) {
   const reviewCount = useDepositUpdates((state) => state.reviewCount)
   useEffect(() => {
+    if (user.isDemo) return
     const updates = useDepositUpdates.getState()
     updates.setCount(0)
     let stream: EventSource | undefined
@@ -84,7 +108,7 @@ function TenantWorkspace({
       disposed = true
       stream?.close()
     }
-  }, [user.merchant.id])
+  }, [user.isDemo, user.merchant.id])
   return (
     <WorkspaceShell pathname={pathname} user={user} reviewCount={reviewCount} />
   )

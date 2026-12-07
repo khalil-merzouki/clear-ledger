@@ -42,6 +42,7 @@ const receiptForm = z.object({
 
 export function Reconciliation() {
   const role = useSession((state) => state.user?.role)
+  const isDemo = useSession((state) => state.user?.isDemo ?? false)
   const { change, invalidate } = useDepositUpdates()
   const [data, setData] = useState<ReturnType<typeof receiptsSchema.parse>>()
   const [page, setPage] = useState(1)
@@ -130,10 +131,18 @@ export function Reconciliation() {
         title="Reconciliation"
         description="Review incoming simulated bank receipts and transfer exceptions."
       >
-        {data?.simulationEnabled && role !== 'agent' && (
-          <button className="button primary" onClick={() => setShow(!show)}>
-            {show ? 'Close import' : 'Import simulated receipt'}
-          </button>
+        {role !== 'agent' && (data?.simulationEnabled || isDemo) && (
+          <div className="demo-disabled-action">
+            <button
+              className="button primary"
+              disabled={isDemo}
+              title={isDemo ? 'Not available in demo' : undefined}
+              onClick={() => setShow(!show)}
+            >
+              {show ? 'Close import' : 'Import simulated receipt'}
+            </button>
+            {isDemo && <small>Not available in demo</small>}
+          </div>
         )}
       </PageHeading>
       {error && (

@@ -5,6 +5,7 @@ import {
   merchantConfigurationMigration,
 } from '../merchant-configuration/migration'
 import { userManagementMigration } from './migrations/0001-user-management'
+import { demoMigration } from '../demo/migration'
 
 export interface IdentityQuery {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -30,6 +31,7 @@ const migrations = [
     activeReceivingAccountMigration,
   ],
   ['0004-deposit-management', depositMigration],
+  ['0005-demo-workspaces', demoMigration],
 ] as const
 
 export const openIdentityDatabase = () =>

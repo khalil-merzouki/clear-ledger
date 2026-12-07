@@ -11,6 +11,7 @@ import {
 } from '../user-management/database'
 import {
   checkGrant,
+  forbidden,
   lockSession,
   operationKey,
   requireAdmin,
@@ -65,6 +66,7 @@ export class MerchantCredentials {
 
   async settings(session: Session) {
     requireAdmin(session)
+    if (session.is_demo) throw forbidden()
     const [keys, policy] = await Promise.all([
       this.db.query<{
         id: string
@@ -88,6 +90,7 @@ export class MerchantCredentials {
     return transaction(this.db, async (db) => {
       const actor = await lockSession(db, session)
       requireAdmin(actor)
+      if (actor.is_demo) throw forbidden()
       await checkGrant(
         db,
         grant,

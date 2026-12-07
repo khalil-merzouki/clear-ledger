@@ -6,6 +6,7 @@ export const demoSession: Session = {
   email: 'admin@northstar.example',
   role: 'agent',
   status: 'active',
+  isDemo: false,
   merchant: {
     id: '55555555-5555-4555-8555-555555555555',
     name: 'Northstar Commerce',

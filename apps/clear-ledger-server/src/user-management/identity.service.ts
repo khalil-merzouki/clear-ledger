@@ -114,6 +114,8 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
       if (user) void this.mail.code(kind, user.email, code)
       return { id }
     }
+    if (session?.is_demo)
+      return { id, delivery: 'sent' as const, demoCode: code }
     return {
       id,
       delivery: user ? await this.mail.code(kind, user.email, code) : 'retry',
@@ -302,6 +304,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
       ])
       const actor = await lockSession(db, session)
       requireAdmin(actor)
+      if (actor.is_demo) throw forbidden()
       return operation(db, actor)
     })
   }
@@ -437,6 +440,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
     const hash = await hashPassword(password)
     return transaction(this.pool, async (db) => {
       const actor = await lockSession(db, session)
+      if (actor.is_demo) throw forbidden()
       await checkGrant(db, grant, actor, 'change-password')
       await db.query(
         'UPDATE merchant_users SET password_hash = $2, auth_version = auth_version + 1 WHERE id = $1',
@@ -452,6 +456,18 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async authorizeOperation(session: Session, operation: Operation) {
+    if (session.is_demo) {
+      if (operation.kind === 'demo-role') {
+        // A demo role switch is an intentional sandbox action, not a stored user change.
+      } else if (
+        operation.kind === 'deposit-sensitive' &&
+        ['resolve-receipt', 'manual-confirm'].includes(operation.change.action)
+      ) {
+        if (session.role === 'agent') throw forbidden()
+      } else throw forbidden()
+    } else if (operation.kind === 'demo-role') {
+      throw forbidden()
+    }
     if (operation.kind === 'deposit-sensitive') {
       if (
         'depositId' in operation.change ||
@@ -501,6 +517,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
     method: 'email' | 'passkey',
   ) {
     const scope = await this.authorizeOperation(session, operation)
+    if (session.is_demo && method !== 'email') throw forbidden()
     return method === 'email'
       ? this.issueCode('step', session, session, scope)
       : this.authenticationOptions('step-passkey', session, session, scope)
@@ -593,6 +610,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
   }
 
   async registrationOptions(session: Session, label: string, grant: string) {
+    if (session.is_demo) throw forbidden()
     const scope = operationKey({ kind: 'add-passkey', label })
     await checkGrant(this.pool, grant, session, scope, false)
     const keys = await passkeys(this.pool, session.id)
@@ -648,6 +666,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
     const { credential } = result.registrationInfo
     return transaction(this.pool, async (db) => {
       const actor = await lockSession(db, session)
+      if (actor.is_demo) throw forbidden()
       const challenge = await findChallenge(db, id, 'register-passkey', true)
       if (!this.matchesChallenge(challenge, actor, session)) throw forbidden()
       if ((await passkeys(db, actor.id)).length >= policy.passkeys)
@@ -683,6 +702,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
   async removePasskey(session: Session, credentialId: string, grant: string) {
     await transaction(this.pool, async (db) => {
       const actor = await lockSession(db, session)
+      if (actor.is_demo) throw forbidden()
       await checkGrant(
         db,
         grant,

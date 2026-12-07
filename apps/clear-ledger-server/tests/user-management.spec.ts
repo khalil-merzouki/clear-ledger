@@ -19,6 +19,7 @@ import { depositById, type ReceiptRow } from '../src/deposit/store'
 import { dispatchDepositJobs, handleDepositJob } from '../src/deposit/worker'
 import { assessProof } from '../src/deposit/proof-assessment'
 import { depositMigration } from '../src/deposit/migration'
+import { demoMigration } from '../src/demo/migration'
 import {
   createHash,
   generateKeyPairSync,
@@ -152,7 +153,8 @@ test.beforeEach(async () => {
       sql === userManagementMigration ||
       sql === merchantConfigurationMigration ||
       sql === activeReceivingAccountMigration ||
-      sql === depositMigration
+      sql === depositMigration ||
+      sql === demoMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
