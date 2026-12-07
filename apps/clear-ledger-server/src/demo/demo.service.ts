@@ -193,14 +193,6 @@ async function seedWorkspace(db: IdentityClient, merchantId: string) {
   if (!eurAccount || !usdAccount)
     throw new Error('Demo accounts were not seeded')
   await db.query(
-    `UPDATE merchant_currencies SET enabled = true, default_account_id = account.id
-     FROM receiving_accounts account
-     WHERE merchant_currencies.merchant_id = $1
-       AND merchant_currencies.merchant_id = account.merchant_id
-       AND merchant_currencies.currency = account.currency`,
-    [merchantId],
-  )
-  await db.query(
     `INSERT INTO merchant_deposit_policies (merchant_id, policy)
      VALUES ($1, '{"timezone":"Europe/Madrid","auto":{},"fees":{},"fx":[]}')`,
     [merchantId],
@@ -365,13 +357,6 @@ async function deleteWorkspaceData(db: IdentityClient, merchantId: string) {
   ])
   await db.query(
     'DELETE FROM merchant_configuration_events WHERE merchant_id = $1',
-    [merchantId],
-  )
-  await db.query('DELETE FROM routing_rules WHERE merchant_id = $1', [
-    merchantId,
-  ])
-  await db.query(
-    'UPDATE merchant_currencies SET default_account_id = NULL, enabled = false WHERE merchant_id = $1',
     [merchantId],
   )
   await db.query('DELETE FROM receiving_accounts WHERE merchant_id = $1', [

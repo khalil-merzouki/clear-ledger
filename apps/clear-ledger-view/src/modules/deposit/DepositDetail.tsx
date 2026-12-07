@@ -539,6 +539,10 @@ export function DepositDetail({
                   <Field title="IBAN" value={deposit.instructions.iban} />
                   <Field title="BIC / SWIFT" value={deposit.instructions.bic} />
                   <Field
+                    title="Receiving account currency"
+                    value={deposit.instructions.accountCurrency}
+                  />
+                  <Field
                     title="Trust supplied"
                     value={deposit.trust ?? 'Unspecified'}
                   />

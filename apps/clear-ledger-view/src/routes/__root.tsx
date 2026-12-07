@@ -64,12 +64,7 @@ function Root() {
     )
   if (
     user.isDemo &&
-    [
-      '/merchant-settings',
-      '/routing-rules',
-      '/team-access',
-      '/security',
-    ].includes(pathname)
+    ['/merchant-settings', '/team-access', '/security'].includes(pathname)
   )
     return <Navigate to="/deposits" replace />
   return <TenantWorkspace pathname={pathname} user={user} />

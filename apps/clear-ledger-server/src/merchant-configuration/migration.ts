@@ -74,3 +74,37 @@ ALTER TABLE routing_rules
     FOREIGN KEY (merchant_id, currency, account_id, target_requires_active)
     REFERENCES receiving_accounts(merchant_id, currency, id, active);
 `
+
+export const currencyReceivingAccountMigration = `
+-- Keep prior routing rules for historical deposits and audit records.
+ALTER TABLE routing_rules DROP CONSTRAINT routing_rule_target_is_active;
+ALTER TABLE routing_rules DROP COLUMN target_requires_active;
+ALTER TABLE routing_rules RENAME TO legacy_routing_rules;
+
+-- Only the active default of a previously enabled currency becomes current.
+ALTER TABLE merchant_currencies DROP CONSTRAINT currency_default_is_active;
+UPDATE receiving_accounts AS account
+SET active = false
+FROM merchant_currencies AS configuration
+WHERE account.merchant_id = configuration.merchant_id
+  AND account.currency = configuration.currency
+  AND account.active
+  AND (NOT configuration.enabled OR account.id IS DISTINCT FROM configuration.default_account_id);
+
+ALTER TABLE merchant_currencies DROP COLUMN enabled, DROP COLUMN default_account_id,
+  DROP COLUMN default_requires_active;
+ALTER TABLE receiving_accounts DROP CONSTRAINT receiving_accounts_state_key;
+CREATE UNIQUE INDEX one_current_receiving_account
+  ON receiving_accounts (merchant_id, currency) WHERE active;
+
+-- Previous deposits always used a same-currency account.
+ALTER TABLE deposits ADD COLUMN account_currency text;
+UPDATE deposits SET account_currency = currency;
+ALTER TABLE deposits
+  ALTER COLUMN account_currency SET NOT NULL,
+  DROP CONSTRAINT deposits_merchant_id_currency_receiving_account_id_fkey,
+  ADD CONSTRAINT deposit_receiving_account_currency CHECK (account_currency IN (currency, 'EUR')),
+  ADD CONSTRAINT deposit_receiving_account_fk
+    FOREIGN KEY (merchant_id, account_currency, receiving_account_id)
+    REFERENCES receiving_accounts (merchant_id, currency, id);
+`

@@ -38,11 +38,15 @@ import {
 import { IdentityController } from '../src/user-management/identity.controller'
 import { IdentityService } from '../src/user-management/identity.service'
 import { ConfigurationController } from '../src/merchant-configuration/configuration.controller'
-import { ConfigurationService } from '../src/merchant-configuration/configuration.service'
+import {
+  ConfigurationService,
+  resolveReceivingAccount,
+} from '../src/merchant-configuration/configuration.service'
 import { configurationChangeSchema } from '../src/merchant-configuration/schemas'
 import type { z } from 'zod'
 import {
   activeReceivingAccountMigration,
+  currencyReceivingAccountMigration,
   merchantConfigurationMigration,
 } from '../src/merchant-configuration/migration'
 import { userManagementMigration } from '../src/user-management/migrations/0001-user-management'
@@ -154,7 +158,8 @@ test.beforeEach(async () => {
       sql === merchantConfigurationMigration ||
       sql === activeReceivingAccountMigration ||
       sql === depositMigration ||
-      sql === demoMigration
+      sql === demoMigration ||
+      sql === currencyReceivingAccountMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
@@ -743,240 +748,176 @@ const secondBank = {
   label: 'Routing account',
 }
 
-test('verifies, persists, and evaluates merchant configuration changes in priority order', async () => {
-  const admin = await activateOwner()
-  const configuration = openConfiguration()
-  const session = admin.request()
-  const initial = await configuration.list(session)
-  expect(initial.map(({ currency, enabled }) => [currency, enabled])).toEqual([
-    ['USD', false],
-    ['EUR', false],
-    ['CHF', false],
-    ['GBP', false],
-  ])
-  let current = initial[1]
-  const apply = async (details: ChangeForTest, rejectWith?: string) => {
-    const change: ConfigurationInput = {
-      currency: 'EUR',
-      revision: current.revision,
-      ...details,
-    }
-    const proof = await grant(admin, { kind: 'merchant-configuration', change })
-    const body = { change, grant: proof }
-    const actions = {
-      'currency-status': () =>
-        configuration.currencyStatus(session, 'EUR', body),
-      'add-account': () => configuration.addAccount(session, 'EUR', body),
-      'set-default': () => configuration.setDefault(session, 'EUR', body),
-      'relabel-account': () =>
-        configuration.updateAccount(
-          session,
-          'EUR',
-          'accountId' in change ? change.accountId : '',
-          body,
-        ),
-      'account-status': () =>
-        configuration.updateAccount(
-          session,
-          'EUR',
-          'accountId' in change ? change.accountId : '',
-          body,
-        ),
-      'add-rule': () => configuration.addRule(session, 'EUR', body),
-      'edit-rule': () =>
-        configuration.updateRule(
-          session,
-          'EUR',
-          'ruleId' in change ? change.ruleId : '',
-          body,
-        ),
-      'rule-status': () =>
-        configuration.updateRule(
-          session,
-          'EUR',
-          'ruleId' in change ? change.ruleId : '',
-          body,
-        ),
-      'rule-order': () => configuration.reorderRules(session, 'EUR', body),
-    }
-    if (rejectWith)
-      await expect(actions[change.kind]()).rejects.toThrow(rejectWith)
-    else current = await actions[change.kind]()
-  }
+async function changeAccount(
+  admin: Owner,
+  currency: ConfigurationInput['currency'],
+  details: ChangeForTest,
+) {
+  const cfg = openConfiguration()
+  const request = admin.request()
+  const configuration = (await cfg.list(request)).find(
+    (entry) => entry.currency === currency,
+  )!
+  const change = { ...details, currency, revision: configuration.revision }
+  const proof = await grant(admin, { kind: 'merchant-configuration', change })
+  const body = { change, grant: proof }
+  return change.kind === 'add-account'
+    ? cfg.addAccount(request, currency, body)
+    : cfg.updateAccount(request, currency, change.accountId, body)
+}
 
-  expect(
-    await configuration.testRouting(session, {
-      currency: 'EUR',
-      amount: '100',
-    }),
-  ).toEqual({ kind: 'currency-disabled' })
-  await apply(
-    { kind: 'currency-status', enabled: true },
-    'active receiving account',
-  )
-  await apply({ kind: 'add-account', ...firstBank })
-  const main = current.accounts[0]
-  expect(main).toMatchObject({
+test('verifies one current account per currency, retires non-EUR accounts, and replaces EUR atomically', async () => {
+  const admin = await activateOwner()
+  const { merchant_id: merchantId } = await service.session(admin.token())
+  const apply = (
+    currency: ConfigurationInput['currency'],
+    details: ChangeForTest,
+  ) => changeAccount(admin, currency, details)
+  const resolve = (currency: ConfigurationInput['currency']) =>
+    resolveReceivingAccount(db, merchantId, currency)
+  const [chf] = (await apply('CHF', { kind: 'add-account', ...secondBank }))
+    .accounts
+  expect(await resolve('CHF')).toBeUndefined()
+  const [eur] = (await apply('EUR', { kind: 'add-account', ...firstBank }))
+    .accounts
+  expect(eur).toMatchObject({
     iban: 'NL91ABNA0417164300',
     bic: 'ABNANL2A',
     active: true,
   })
-  expect(current).toMatchObject({
-    defaultAccountId: main.id,
-    enabled: false,
-    revision: 1,
-  })
-  await apply({ kind: 'add-account', ...firstBank }, 'already registered')
-  await apply({ kind: 'add-account', ...secondBank })
-  const target = current.accounts.find(({ id }) => id !== main.id)!
-  await apply({
-    kind: 'relabel-account',
-    accountId: main.id,
-    label: 'Updated label',
-  })
-  await apply({
-    kind: 'add-rule',
-    accountId: target.id,
-    conditions: { minAmount: '100.00', maxAmount: '500', trust: 'high' },
-  })
-  const firstRule = current.rules[0]
-  expect(firstRule).toMatchObject({
-    active: false,
-    priority: 1,
-    minMinor: 10000,
-    maxMinor: 50000,
-  })
-  await apply({ kind: 'rule-status', ruleId: firstRule.id, active: true })
-  await apply({
-    kind: 'add-rule',
-    accountId: main.id,
-    conditions: { minAmount: '100', maxAmount: null, trust: null },
-  })
-  const secondRule = current.rules[1]
-  await apply({ kind: 'rule-status', ruleId: secondRule.id, active: true })
-  await apply({ kind: 'currency-status', enabled: true })
+  expect(await resolve('CHF')).toMatchObject({ id: chf.id, currency: 'CHF' })
+  expect(await resolve('USD')).toMatchObject({ id: eur.id, currency: 'EUR' })
   await expect(
-    db.query('UPDATE receiving_accounts SET active = false WHERE id = $1', [
-      target.id,
-    ]),
-  ).rejects.toThrow('routing_rule_target_is_active')
+    apply('EUR', { kind: 'add-account', ...secondBank }),
+  ).rejects.toThrow('already has a current')
+  await expect(
+    apply('EUR', { kind: 'retire-account', accountId: eur.id }),
+  ).rejects.toThrow('Replace the current EUR')
+  await expect(
+    apply('EUR', { kind: 'replace-account', accountId: eur.id, ...firstBank }),
+  ).rejects.toThrow('already registered')
+  expect(await resolve('EUR')).toMatchObject({ id: eur.id })
   await expect(
     db.query(
-      'UPDATE merchant_currencies SET default_account_id = $1 WHERE currency = $2',
-      [randomUUID(), 'EUR'],
+      'INSERT INTO receiving_accounts (merchant_id, currency, iban, bic) VALUES ($1, $2, $3, $4)',
+      [merchantId, 'EUR', secondBank.iban, secondBank.bic],
     ),
-  ).rejects.toThrow('foreign key constraint')
-  for (const amount of ['100', '500.00']) {
-    expect(
-      await configuration.testRouting(session, {
-        currency: 'EUR',
-        amount,
-        trust: 'high',
-      }),
-    ).toMatchObject({
-      kind: 'rule',
-      ruleId: firstRule.id,
-      priority: 1,
-      account: { id: target.id },
-    })
-  }
-  for (const trust of [undefined, 'unknown', 'low']) {
-    expect(
-      await configuration.testRouting(session, {
-        currency: 'EUR',
-        amount: '100',
-        trust,
-      }),
-    ).toMatchObject({
-      kind: 'rule',
-      ruleId: secondRule.id,
-    })
-  }
-  expect(
-    await configuration.testRouting(session, {
-      currency: 'EUR',
-      amount: '99.99',
-      trust: 'high',
-    }),
-  ).toMatchObject({
-    kind: 'default',
-    account: { id: main.id, label: 'Updated label' },
+  ).rejects.toThrow('one_current_receiving_account')
+
+  const replacement = await apply('EUR', {
+    kind: 'replace-account',
+    accountId: eur.id,
+    ...secondBank,
   })
-  await apply({ kind: 'rule-order', ruleIds: [secondRule.id] }, 'every rule')
-  await apply({ kind: 'rule-order', ruleIds: [secondRule.id, firstRule.id] })
-  expect(
-    await configuration.testRouting(session, {
-      currency: 'EUR',
-      amount: '100',
-      trust: 'high',
-    }),
-  ).toMatchObject({
-    kind: 'rule',
-    ruleId: secondRule.id,
-    priority: 1,
+  expect(replacement.accounts).toMatchObject([
+    { iban: secondBank.iban, active: true },
+    { id: eur.id, active: false },
+  ])
+  await apply('CHF', { kind: 'retire-account', accountId: chf.id })
+  expect(await resolve('CHF')).toMatchObject({
+    id: replacement.accounts[0].id,
+    currency: 'EUR',
   })
-  await apply({
-    kind: 'edit-rule',
-    ruleId: secondRule.id,
-    conditions: { minAmount: null, maxAmount: '50', trust: null },
+  await apply('EUR', { kind: 'select-account', accountId: eur.id })
+  const updated = await apply('EUR', {
+    kind: 'relabel-account',
+    accountId: eur.id,
+    label: 'Updated label',
   })
-  expect(
-    await configuration.testRouting(session, {
-      currency: 'EUR',
-      amount: '100',
-      trust: 'high',
-    }),
-  ).toMatchObject({ ruleId: firstRule.id, priority: 2 })
-  await db.query(
-    "UPDATE auth_rate_limits SET expires_at = now() - interval '1 second'",
-  )
-  await apply(
-    { kind: 'account-status', accountId: target.id, active: false },
-    'Deactivate the routing rules',
-  )
-  await apply({ kind: 'rule-status', ruleId: firstRule.id, active: false })
-  await apply({ kind: 'account-status', accountId: target.id, active: false })
-  await apply(
-    { kind: 'rule-status', ruleId: firstRule.id, active: true },
-    'active receiving account',
-  )
-  await apply(
-    { kind: 'set-default', accountId: target.id },
-    'active receiving account',
-  )
-  await apply({ kind: 'rule-status', ruleId: secondRule.id, active: false })
-  await apply(
-    { kind: 'account-status', accountId: main.id, active: false },
-    'Choose another default',
-  )
-  await apply({ kind: 'account-status', accountId: target.id, active: true })
-  await apply({ kind: 'set-default', accountId: target.id })
-  await apply({ kind: 'account-status', accountId: main.id, active: false })
-  expect(
-    await configuration.testRouting(session, {
-      currency: 'EUR',
-      amount: '100',
-    }),
-  ).toMatchObject({
-    kind: 'default',
-    account: { id: target.id },
+  expect(await resolve('EUR')).toMatchObject({
+    id: eur.id,
+    label: 'Updated label',
   })
-  await apply({ kind: 'currency-status', enabled: false })
-  await apply({ kind: 'account-status', accountId: target.id, active: false })
-  expect(current.defaultAccountId).toBeNull()
-  expect(current.rules).toHaveLength(2)
-  await apply(
-    { kind: 'currency-status', enabled: true },
-    'active receiving account',
-  )
   const events = await db.query(
-    'SELECT actor_id, revision FROM merchant_configuration_events ORDER BY revision',
+    "SELECT actor_id, revision FROM merchant_configuration_events WHERE currency = 'EUR' ORDER BY revision",
   )
-  expect(events.rows).toHaveLength(current.revision)
+  expect(events.rows).toHaveLength(updated.revision)
   expect(events.rows.at(-1)).toMatchObject({
-    actor_id: (await controller.current(session)).id,
-    revision: current.revision,
+    actor_id: (await controller.current(admin.request())).id,
+    revision: updated.revision,
   })
+})
+
+test('migrates only enabled defaults and retains historical deposit instructions and retired accounts', async () => {
+  const engine = new PGlite()
+  try {
+    await engine.exec(userManagementMigration)
+    await engine.exec(merchantConfigurationMigration)
+    await engine.exec(activeReceivingAccountMigration)
+    await engine.exec(depositMigration)
+    const merchantId = randomUUID()
+    const eur = randomUUID()
+    const otherEur = randomUUID()
+    const usd = randomUUID()
+    const rule = randomUUID()
+    await engine.query(
+      "INSERT INTO merchants (id, slug, name) VALUES ($1, 'legacy', 'Legacy')",
+      [merchantId],
+    )
+    await engine.query(
+      "INSERT INTO merchant_currencies (merchant_id, currency) VALUES ($1, 'EUR'), ($1, 'USD')",
+      [merchantId],
+    )
+    await engine.query(
+      `INSERT INTO receiving_accounts (id, merchant_id, currency, iban, bic) VALUES
+        ($2, $1, 'EUR', $5, $6), ($3, $1, 'EUR', $7, $8), ($4, $1, 'USD', $5, $6)`,
+      [
+        merchantId,
+        eur,
+        otherEur,
+        usd,
+        'NL91ABNA0417164300',
+        'ABNANL2A',
+        secondBank.iban,
+        secondBank.bic,
+      ],
+    )
+    await engine.query(
+      "UPDATE merchant_currencies SET enabled = true, default_account_id = $1 WHERE currency = 'EUR'",
+      [eur],
+    )
+    await engine.query(
+      "UPDATE merchant_currencies SET default_account_id = $1 WHERE currency = 'USD'",
+      [usd],
+    )
+    await engine.query(
+      "INSERT INTO routing_rules (id, merchant_id, currency, account_id, active, priority, trust) VALUES ($1, $2, 'EUR', $3, true, 1, 'high')",
+      [rule, merchantId, otherEur],
+    )
+    await engine.query(
+      `INSERT INTO deposits (merchant_id, order_reference, customer_reference, amount_minor, currency, receiving_account_id, iban, bic, routing_rule_id, transfer_reference)
+       VALUES ($1, 'old-order', 'customer', 100, 'EUR', $2, $3, $4, $5, 'CL-LEGACY')`,
+      [merchantId, otherEur, secondBank.iban, secondBank.bic, rule],
+    )
+    await engine.exec(currencyReceivingAccountMigration)
+    expect(
+      (await engine.query('SELECT id FROM receiving_accounts WHERE active'))
+        .rows,
+    ).toEqual([{ id: eur }])
+    expect(
+      (await engine.query('SELECT id FROM receiving_accounts')).rows,
+    ).toHaveLength(3)
+    expect(
+      (await engine.query('SELECT id FROM legacy_routing_rules')).rows,
+    ).toEqual([{ id: rule }])
+    expect(
+      (
+        await engine.query(
+          'SELECT receiving_account_id, iban, currency, account_currency, routing_rule_id FROM deposits',
+        )
+      ).rows,
+    ).toEqual([
+      {
+        receiving_account_id: otherEur,
+        iban: secondBank.iban,
+        currency: 'EUR',
+        account_currency: 'EUR',
+        routing_rule_id: rule,
+      },
+    ])
+  } finally {
+    await engine.close()
+  }
 })
 
 test('rejects invalid, stale, cross-merchant, and unverified configuration mutations', async () => {
@@ -1003,20 +944,14 @@ test('rejects invalid, stale, cross-merchant, and unverified configuration mutat
   await expect(cfg.list(request)).rejects.toThrow()
   await expect(cfg.list(staff.request())).rejects.toThrow()
   await expect(
-    cfg.testRouting(staff.request(), { currency: 'USD', amount: '100' }),
-  ).rejects.toThrow()
-  await expect(
     controller.step(staff.request(), { operation, method: 'email' }),
   ).rejects.toThrow()
   await expect(
-    cfg.testRouting(session, { currency: 'JPY', amount: '1.00' }),
+    cfg.addAccount(session, 'JPY', {
+      change: { ...change, currency: 'JPY' },
+      grant: token(),
+    }),
   ).rejects.toThrow()
-  await expect(
-    cfg.testRouting(session, { currency: 'CHF', amount: '10.999' }),
-  ).rejects.toThrow('decimal places')
-  await expect(
-    cfg.testRouting(session, { currency: 'GBP', amount: '0' }),
-  ).rejects.toThrow('greater than zero')
   await expect(
     cfg.addAccount(session, 'USD', {
       change: { ...change, iban: 'NL92ABNA0417164300' },
@@ -1091,31 +1026,6 @@ test('rejects invalid, stale, cross-merchant, and unverified configuration mutat
       change: { ...foreignEdit, revision: 1, iban: secondBank.iban },
     }),
   ).rejects.toThrow()
-  const conditions = { minAmount: '100', maxAmount: '50', trust: null }
-  await expect(
-    cfg.addRule(session, 'USD', {
-      grant: token(),
-      change: {
-        ...scope,
-        kind: 'add-rule',
-        revision: 1,
-        accountId,
-        conditions,
-      },
-    }),
-  ).rejects.toThrow('Maximum amount')
-  await expect(
-    cfg.addRule(session, 'USD', {
-      grant: token(),
-      change: {
-        ...scope,
-        kind: 'add-rule',
-        revision: 1,
-        accountId,
-        conditions: { ...conditions, minAmount: null, maxAmount: null },
-      },
-    }),
-  ).rejects.toThrow('amount boundary')
   expect((await cfg.list(session))[0].accounts[0]).toMatchObject({
     label: 'Main account',
   })
@@ -1131,22 +1041,20 @@ const depositRequest = {
   trust: 'high',
 }
 
-async function depositFixture(admin: Owner) {
+async function depositFixture(admin: Owner, withEuroAccount = true) {
   const session = await service.session(admin.token())
-  await db.query(
-    "INSERT INTO merchant_currencies (merchant_id,currency) VALUES ($1,'EUR')",
-    [session.merchant_id],
-  )
-  const result = await db.query<{ id: string }>(
-    `
-    INSERT INTO receiving_accounts (merchant_id,currency,iban,bic,label) VALUES ($1,'EUR','NL91ABNA0417164300','ABNANL2A','Collections') RETURNING id
-  `,
-    [session.merchant_id],
-  )
-  await db.query(
-    "UPDATE merchant_currencies SET enabled = true, default_account_id = $2 WHERE merchant_id = $1 AND currency = 'EUR'",
-    [session.merchant_id, result.rows[0].id],
-  )
+  if (withEuroAccount) {
+    await db.query(
+      "INSERT INTO merchant_currencies (merchant_id,currency) VALUES ($1,'EUR')",
+      [session.merchant_id],
+    )
+    await db.query(
+      `
+      INSERT INTO receiving_accounts (merchant_id,currency,iban,bic,label) VALUES ($1,'EUR','NL91ABNA0417164300','ABNANL2A','Collections')
+      `,
+      [session.merchant_id],
+    )
+  }
   const objects = new Map<string, Buffer>()
   const deposit = new DepositService(db)
   const keys = new MerchantCredentials(db)
@@ -1229,7 +1137,7 @@ function httpStatus() {
 
 test('merchant API binds credentials to one tenant, stores immutable instructions, and creates linked replacements', async () => {
   const admin = await activateOwner()
-  const app = await depositFixture(admin)
+  const app = await depositFixture(admin, false)
   const key = await app.verified({
     action: 'create-key',
     label: 'Order service',
@@ -1237,13 +1145,14 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
   })
   if (!('secret' in key)) throw new Error('Missing API key')
   const status = httpStatus()
+  const requestData = { ...depositRequest, currency: 'CHF' }
   await expect(
     app.merchantApi.create(machine(undefined), depositRequest, status),
   ).rejects.toThrow('Merchant credentials required')
   await expect(
     app.merchantApi.create(
       machine(key.secret, 'invalid key'),
-      depositRequest,
+      requestData,
       status,
     ),
   ).rejects.toThrow()
@@ -1257,21 +1166,32 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
   await expect(
     app.merchantApi.create(
       machine(key.secret),
-      { ...depositRequest, currency: 'CHF' },
+      { ...depositRequest, currency: 'JPY' },
       status,
     ),
-  ).rejects.toThrow('Currency is disabled')
+  ).rejects.toThrow()
+  await expect(
+    app.merchantApi.create(machine(key.secret), requestData, status),
+  ).rejects.toThrow('current EUR receiving account')
+  await changeAccount(admin, 'EUR', {
+    kind: 'add-account',
+    ...firstBank,
+    label: 'Collections',
+  })
   const original = await app.merchantApi.create(
     machine(key.secret),
-    depositRequest,
+    requestData,
     status,
   )
   expect(status.code()).toBe(201)
   expect(original).toMatchObject({
     state: 'created',
+    currency: 'CHF',
     amount: '125.00',
     instructions: {
       iban: 'NL91ABNA0417164300',
+      currency: 'CHF',
+      accountCurrency: 'EUR',
       reference: expect.stringMatching(/^CL[A-F0-9]+$/),
     },
   })
@@ -1282,7 +1202,7 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
   )
   const replay = await app.merchantApi.create(
     machine(key.secret),
-    { ...depositRequest, amount: '125' },
+    { ...requestData, amount: '125' },
     status,
   )
   expect(replay.instructions.label).toBe('Collections')
@@ -1290,21 +1210,21 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
   await expect(
     app.merchantApi.create(
       machine(key.secret),
-      { ...depositRequest, amount: '124' },
+      { ...requestData, amount: '124' },
       status,
     ),
   ).rejects.toThrow('different data')
   await expect(
     app.merchantApi.create(
       machine(key.secret, 'another-key'),
-      depositRequest,
+      requestData,
       status,
     ),
   ).rejects.toThrow('Order already exists')
   await expect(
     app.merchantApi.create(
       machine(key.secret, 'another-key'),
-      { ...depositRequest, replacesDepositId: original.id },
+      { ...requestData, replacesDepositId: original.id },
       status,
     ),
   ).rejects.toThrow('failed deposit')
@@ -1319,7 +1239,7 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
   ).toBe(original.id)
   const search = await app.operations.list(admin.request(), {
     reference: original.instructions.reference,
-    currency: 'EUR',
+    currency: 'CHF',
     minAmount: '125',
     maxAmount: '125',
     sort: 'amount',
@@ -1384,8 +1304,18 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
     state: 'failed',
     failureReason: 'Incorrect order amount',
   })
+  const [chf] = (
+    await changeAccount(admin, 'CHF', { kind: 'add-account', ...secondBank })
+  ).accounts
+  const afterAccountChange = await app.merchantApi.create(
+    machine(key.secret),
+    requestData,
+    status,
+  )
+  expect(afterAccountChange.instructions).toEqual(original.instructions)
+
   const replacementInput = {
-    ...depositRequest,
+    ...requestData,
     trust: 'low',
     replacesDepositId: original.id,
   }
@@ -1398,6 +1328,7 @@ test('merchant API binds credentials to one tenant, stores immutable instruction
     replacesDepositId: original.id,
     trust: 'low',
     state: 'created',
+    instructions: { receivingAccountId: chf.id, accountCurrency: 'CHF' },
   })
   expect(replacement.instructions.reference).not.toBe(
     original.instructions.reference,
@@ -1691,6 +1622,61 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
       app.proofs,
       app.reconciliation,
     )
+  } finally {
+    if (initial === undefined) delete process.env.DEPOSIT_SIMULATION
+    else process.env.DEPOSIT_SIMULATION = initial
+  }
+})
+
+test('routes converted EUR fallback receipts through the existing FX policy', async () => {
+  const initial = process.env.DEPOSIT_SIMULATION
+  process.env.DEPOSIT_SIMULATION = 'true'
+  try {
+    const admin = await activateOwner()
+    const app = await depositFixture(admin)
+    const key = await app.verified({
+      action: 'create-key',
+      label: 'FX fixture',
+      scopes: ['deposit:create'],
+    })
+    if (!('secret' in key)) throw new Error('Missing API key')
+    const pay = async (orderReference: string) => {
+      const deposit = await app.merchantApi.create(
+        machine(key.secret, 'key-' + orderReference),
+        { ...depositRequest, currency: 'GBP', orderReference },
+        httpStatus(),
+      )
+      expect(deposit.instructions).toMatchObject({
+        amount: '125.00',
+        currency: 'GBP',
+        accountCurrency: 'EUR',
+      })
+      const receipt = await app.operations.importReceipt(admin.request(), {
+        externalId: orderReference,
+        reference: deposit.instructions.reference,
+        iban: deposit.instructions.iban,
+        currency: 'EUR',
+        amount: '100',
+        executedRate: '1.25',
+        receivedAt: '2026-11-26T10:00:00Z',
+      })
+      await app.reconciliation.process(receipt.id)
+      return app.operations.detail(admin.request(), deposit.id)
+    }
+    const reviewed = await pay('unconfigured-pair')
+    expect(reviewed.deposit.state).toBe('created')
+    expect(reviewed.receipts).toMatchObject([{ status: 'mismatch' }])
+
+    await app.verified({
+      action: 'set-policy',
+      policy: { ...defaultPolicy, fx: [{ from: 'EUR', to: 'GBP' }] },
+    })
+    const matched = await pay('configured-pair')
+    expect(matched.deposit).toMatchObject({
+      state: 'confirmed',
+      confirmationKind: 'fx',
+    })
+    expect(matched.receipts).toMatchObject([{ status: 'matched' }])
   } finally {
     if (initial === undefined) delete process.env.DEPOSIT_SIMULATION
     else process.env.DEPOSIT_SIMULATION = initial

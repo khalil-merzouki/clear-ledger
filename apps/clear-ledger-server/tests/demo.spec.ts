@@ -7,6 +7,7 @@ import { DemoController } from '../src/demo/demo.controller'
 import { DemoService } from '../src/demo/demo.service'
 import {
   activeReceivingAccountMigration,
+  currencyReceivingAccountMigration,
   merchantConfigurationMigration,
 } from '../src/merchant-configuration/migration'
 import { ConfigurationService } from '../src/merchant-configuration/configuration.service'
@@ -88,6 +89,7 @@ test.beforeEach(async () => {
       sql === merchantConfigurationMigration ||
       sql === activeReceivingAccountMigration ||
       sql === depositMigration ||
+      sql === currencyReceivingAccountMigration ||
       sql === demoMigration
     ) {
       await engine.exec(sql)
@@ -233,7 +235,12 @@ test('blocks demo writes to user and merchant configuration records', async () =
   await expect(
     configuration.change(
       session,
-      { kind: 'currency-status', currency: 'EUR', enabled: false, revision: 0 },
+      {
+        kind: 'retire-account',
+        currency: 'EUR',
+        accountId: randomUUID(),
+        revision: 0,
+      },
       'invalid-grant',
     ),
   ).rejects.toThrow()
