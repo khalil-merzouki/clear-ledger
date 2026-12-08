@@ -36,8 +36,14 @@ export function classifyReceipt(
   receipt: ReceiptRow,
   policy: DepositPolicy,
 ) {
+  if (receipt.review_reason) return 'mismatch'
   if (!isOpen(deposit.state)) return 'late'
   if (deposit.iban !== receipt.iban) return 'mismatch'
+  if (
+    receipt.bank_account_id &&
+    deposit.receiving_account_id !== receipt.bank_account_id
+  )
+    return 'mismatch'
   const expected = BigInt(deposit.amount_minor)
   const received = BigInt(receipt.amount_minor)
   const fee = BigInt(receipt.fee_minor ?? 0)

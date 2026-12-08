@@ -623,6 +623,7 @@ export function DepositDetail({
                         {formatMoney(receipt.amount, receipt.currency)} ·{' '}
                         {receipt.status}
                       </p>
+                      {receipt.reviewReason && <p>{receipt.reviewReason}</p>}
                       {elevated &&
                         options.map((disposition) => (
                           <button

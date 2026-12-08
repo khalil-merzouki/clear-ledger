@@ -50,7 +50,7 @@ ClearLedger models these steps explicitly so that a submitted screenshot is evid
 - Inspect original payment instructions, proof history, receipts, and operator events.
 - Use expiring review leases to coordinate concurrent human decisions.
 - Record provisional acceptance, rejection, failure, follow-up, and verified supervisor exceptions.
-- Review simulated bank receipts, including unmatched receipts, shortfalls, overpayments, fees, and configured currency conversion.
+- Review bank receipts and exceptions. Local simulation covers unmatched receipts, shortfalls, overpayments, fees, and configured currency conversion. Plaid Sandbox can reconcile exact matches from a synthetic Spanish EUR receiving account.
 - Receive tenant-scoped server-sent events and refetch authoritative state from the API.
 
 ### Identity and merchant configuration
@@ -107,7 +107,7 @@ The optional OpenAI integration sends the proof and expected payment fields to t
 
 ### Reconciliation and deposit lifecycle
 
-Bank receipts are modeled separately from customer-uploaded proofs. The current MVP imports simulated receipt records. The worker matches a receipt to a deposit using its transfer reference, then checks account, amount, currency, and configured fee or FX rules. Unique constraints and transactional state transitions prevent a receipt from being allocated to multiple deposits.
+Bank receipts are modeled separately from customer-uploaded proofs. The local simulator and Plaid Sandbox feed the same receipt worker. The worker matches a reference, receiving account, amount, and currency. Simulated receipts also support configured fee and FX rules. Unique constraints and transactional state transitions prevent a receipt from being allocated to multiple deposits.
 
 An exact eligible receipt, configured fee match, or configured FX match can confirm a deposit. A shortfall or overpayment requires an authorized supervisor decision. Operators can provisionally accept eligible deposits while awaiting a receipt. Those deposits move to the claims queue after three weekdays in the merchant's configured timezone if a receipt has not arrived.
 
@@ -196,6 +196,8 @@ docker compose down --volumes
 
 The Compose credentials and localhost endpoints are for local development only.
 
+To connect a synthetic Spanish EUR receiving account, follow the [Plaid Sandbox setup and test walkthrough](docs/deposit-management.md#plaid-sandbox).
+
 ### Provision a merchant admin
 
 With Compose running, run `bash script/onboarding.sh` and enter a merchant name, a unique slug, and the admin's email. If you started Compose with a custom project name or Docker context, set `COMPOSE_PROJECT_NAME` or `DOCKER_CONTEXT` to match. Open the activation email in Mailpit, set the password, and sign in.
@@ -283,7 +285,7 @@ pnpm exec playwright install chromium --only-shell
 
 ## Current limitations
 
-- Bank receipts are simulated. There is no bank connection, actual funds movement, payout, or refund execution.
+- Bank data comes from the local simulator or Plaid Sandbox. Real bank access and moving funds are outside the current scope.
 - Local Compose uses development credentials, local proof storage, Mailpit, and simulation settings. It is not a production deployment configuration.
 - Proof assessment can use the local simulator or optional OpenAI configuration. The project does not include a model evaluation corpus or measured accuracy report.
 - The API and worker emit basic error logs and the API exposes a dependency readiness check. Distributed tracing, Jaeger/OpenTelemetry, metrics dashboards, and alerting are not configured.

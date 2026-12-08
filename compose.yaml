@@ -65,6 +65,10 @@ services:
       AWS_SECRET_ACCESS_KEY: clearledger_proofs_local
       DATABASE_URL: postgresql://clearledger:clearledger_local@postgres:5432/clearledger
       REDIS_HOST: redis
+      PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+      PLAID_SANDBOX_SECRET: ${PLAID_SANDBOX_SECRET:-}
+      PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
+      OPEN_BANKING_ENCRYPTION_KEY: ${OPEN_BANKING_ENCRYPTION_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,6 +103,10 @@ services:
       PROOF_AI_PROVIDER: ${PROOF_AI_PROVIDER:-simulator}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_PROOF_MODEL: ${OPENAI_PROOF_MODEL:-}
+      PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+      PLAID_SANDBOX_SECRET: ${PLAID_SANDBOX_SECRET:-}
+      PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
+      OPEN_BANKING_ENCRYPTION_KEY: ${OPEN_BANKING_ENCRYPTION_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

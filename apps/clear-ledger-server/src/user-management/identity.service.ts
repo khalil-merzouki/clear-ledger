@@ -489,6 +489,15 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
       } else requireAdmin(session)
     }
     switch (operation.kind) {
+      case 'open-banking': {
+        requireAdmin(session)
+        const account = await this.pool.query(
+          'SELECT 1 FROM receiving_accounts WHERE id = $1 AND merchant_id = $2',
+          [operation.change.accountId, session.merchant_id],
+        )
+        if (!account.rowCount) throw forbidden()
+        break
+      }
       case 'merchant-configuration':
       case 'invite-admin':
       case 'change-role':

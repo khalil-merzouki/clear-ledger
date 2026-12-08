@@ -43,6 +43,9 @@ async function mockConfiguration(
   await page.route('**/api/merchant-configuration', (route) =>
     route.fulfill({ json: configurations }),
   )
+  await page.route('**/api/open-banking', (route) =>
+    route.fulfill({ json: { enabled: false, accounts: [] } }),
+  )
   await page.route('**/api/auth/step-up/start', (route) =>
     route.fulfill({ json: challenge }),
   )
@@ -285,4 +288,169 @@ test('creates, rotates, and revokes API keys with fresh verification and saves d
     fees: { EUR: 250 },
     fx: [{ from: 'EUR', to: 'CHF' }],
   })
+})
+
+test('handles Plaid Link failures, resumes Spanish bank consent, and disconnects with fresh verification', async ({
+  page,
+  captureCoverage,
+}) => {
+  const spanish = {
+    ...account,
+    iban: 'ES8999990000150000000001',
+    bic: 'TESTESMM',
+    label: 'Sandbox collections',
+  }
+  await mockConfiguration(page, { accounts: [spanish] })
+  function installSandboxLink() {
+    window.Plaid = {
+      create(options) {
+        const panel = document.createElement('section')
+        const authorize = document.createElement('button')
+        authorize.textContent = options.receivedRedirectUri?.includes(
+          'oauth_state_id=sandbox',
+        )
+          ? 'Finish returned consent'
+          : 'Authorize in Plaid Sandbox'
+        authorize.onclick = () => options.onSuccess('public-sandbox')
+        const cancel = document.createElement('button')
+        cancel.textContent = 'Cancel Plaid consent'
+        cancel.onclick = () => options.onExit(null)
+        const deny = document.createElement('button')
+        deny.textContent = 'Deny access at the bank'
+        deny.onclick = () => options.onExit({ error_code: 'DENIED' })
+        const redirect = document.createElement('button')
+        redirect.textContent = 'Return from sandbox bank'
+        redirect.onclick = () =>
+          window.location.assign('/merchant-settings?oauth_state_id=sandbox')
+        panel.append(authorize, cancel, deny, redirect)
+        return {
+          open: () => document.body.appendChild(panel),
+          destroy: () => panel.remove(),
+        }
+      },
+    }
+  }
+  let scriptUnavailable = true
+  await page.route(
+    'https://cdn.plaid.com/link/v2/stable/link-initialize.js',
+    (route) =>
+      scriptUnavailable
+        ? route.abort()
+        : route.fulfill({
+            contentType: 'text/javascript',
+            body: '(' + installSandboxLink.toString() + ')()',
+          }),
+  )
+  let status = 'disconnected'
+  let priorStatus = status
+  let revocation: string | null = null
+  let lastSyncAt: string | null = null
+  const attemptId = '33333333-3333-4333-8333-333333333333'
+  const pathname = '/api/open-banking/' + spanish.id
+  await page.route('**/api/open-banking', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        accounts: [
+          {
+            id: spanish.id,
+            label: spanish.label,
+            currency: 'EUR',
+            lastFour: '0001',
+            active: true,
+            status,
+            lastSyncAt,
+            syncDelayed: status === 'connected',
+            revocation,
+          },
+        ],
+      },
+    }),
+  )
+  await page.route('**' + pathname + '/*', (route) => {
+    switch (new URL(route.request().url()).pathname.split('/').at(-1)) {
+      case 'link':
+        expect(route.request().postDataJSON()).toEqual({
+          action: status === 'reconnect-required' ? 'reconnect' : 'connect',
+          grant: 'verified',
+        })
+        priorStatus = status
+        status = 'awaiting-consent'
+        return route.fulfill({ json: { attemptId, linkToken: 'link-sandbox' } })
+      case 'cancel':
+        expect(route.request().postDataJSON()).toEqual({ attemptId })
+        status = priorStatus
+        return route.fulfill({ json: { cancelled: true } })
+      case 'complete':
+        expect(route.request().postDataJSON()).toEqual({
+          attemptId,
+          publicToken: 'public-sandbox',
+        })
+        status = 'connected'
+        lastSyncAt = '2026-01-02T09:00:00Z'
+        return route.fulfill({ json: { connected: true } })
+      case 'disconnect':
+        expect(route.request().postDataJSON()).toEqual({ grant: 'verified' })
+        status = 'disconnected'
+        revocation = 'pending'
+        return route.fulfill({ json: { disconnected: true } })
+      default:
+        return route.abort()
+    }
+  })
+
+  await page.goto('/merchant-settings')
+  const connect = page.getByRole('button', {
+    name: 'Connect bank account',
+    exact: true,
+  })
+  await connect.click()
+  await verify(page)
+  await expect(
+    page.getByText('Plaid Link could not load. Try again.'),
+  ).toBeVisible()
+  scriptUnavailable = false
+  await connect.click()
+  await verify(page)
+  await expect(page.getByText('Awaiting bank consent')).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel Plaid consent' }).click()
+  await expect(page.getByText('Bank connection cancelled.')).toBeVisible()
+
+  await connect.click()
+  await verify(page)
+  await captureCoverage()
+  await page.getByRole('button', { name: 'Return from sandbox bank' }).click()
+  await page.getByRole('button', { name: 'Finish returned consent' }).click()
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible()
+  await expect(page).not.toHaveURL(/oauth_state_id/)
+  await expect(page.getByText('Sync delayed', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Last completed sync/)).toBeVisible()
+  await page.getByRole('button', { name: 'Disconnect bank account' }).click()
+  await verify(page)
+  await expect(page.getByText('Disconnected', { exact: true })).toBeVisible()
+  await expect(page.getByText('Provider removal pending')).toBeVisible()
+
+  await captureCoverage()
+  status = 'reconnect-required'
+  await page.reload()
+  await page.getByRole('button', { name: 'Reconnect bank account' }).click()
+  await verify(page)
+  await page.getByRole('button', { name: 'Deny access at the bank' }).click()
+  await expect(
+    page.getByText('Plaid could not complete bank consent. Try again.'),
+  ).toBeVisible()
+
+  await captureCoverage()
+  await mockSession(page, demoSession)
+  revocation = 'bank-action'
+  await page.route('**/api/operations/receipts?*', (route) =>
+    route.fulfill({
+      json: { items: [], hasNext: false, simulationEnabled: false },
+    }),
+  )
+  await page.goto('/reconciliation')
+  const overview = page.getByRole('region', { name: 'Bank connections' })
+  await expect(overview.getByText('Reconnect required')).toBeVisible()
+  await expect(overview.getByText('Revoke access at the bank.')).toBeVisible()
+  await expect(overview.getByRole('button')).toHaveCount(0)
 })

@@ -1,4 +1,9 @@
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
+import { openBankingMigration } from '../src/open-banking/migration'
+import { BankConnections } from '../src/open-banking/connections'
+import { OpenBankingController } from '../src/open-banking/controller'
+import { PlaidSandbox } from '../src/open-banking/plaid'
+import { BankSync } from '../src/open-banking/sync'
 import { firstValueFrom } from 'rxjs'
 import {
   DepositOperationsController,
@@ -188,7 +193,8 @@ test.beforeEach(async () => {
       sql === depositMigration ||
       sql === merchantOnboardingMigration ||
       sql === demoMigration ||
-      sql === currencyReceivingAccountMigration
+      sql === currencyReceivingAccountMigration ||
+      sql === openBankingMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
@@ -2170,4 +2176,466 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
       else process.env[name] = value
     }
   }
+})
+
+const spanishAccount = {
+  iban: 'ES8999990000150000000001',
+  bic: 'TESTESMM',
+  label: 'Sandbox collections',
+}
+
+async function setupBanking() {
+  const admin = await activateOwner()
+  const configuration = await changeAccount(admin, 'EUR', {
+    kind: 'add-account',
+    ...spanishAccount,
+  })
+  const accountId = configuration.accounts[0].id
+  const app = await depositFixture(admin, false)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Order service',
+    scopes: ['deposit:create'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  const create = async (order: string) => {
+    const data = await app.merchantApi.create(
+      machine(key.secret, 'banking-' + order),
+      { ...depositRequest, orderReference: order },
+      httpStatus(),
+    )
+    return data
+  }
+  return { admin, accountId, app, create }
+}
+
+function sandboxProvider(
+  handler: (
+    path: string,
+    payload: Record<string, unknown>,
+  ) => Response | Promise<Response>,
+) {
+  return new PlaidSandbox(
+    'sandbox-id',
+    'sandbox-secret',
+    'http://localhost:8080/merchant-settings',
+    Buffer.alloc(32, 7),
+    async (url, init) => {
+      const parsed = new URL(String(url))
+      expect(parsed.origin).toBe('https://sandbox.plaid.com')
+      return handler(
+        parsed.pathname,
+        JSON.parse(String(init?.body)) as Record<string, unknown>,
+      )
+    },
+  )
+}
+
+const authAccounts = (iban = spanishAccount.iban) =>
+  Response.json({
+    accounts: [
+      { account_id: 'p-account', balances: { iso_currency_code: 'EUR' } },
+    ],
+    numbers: { international: [{ account_id: 'p-account', iban }] },
+  })
+
+const ledgerPage = (added: unknown[], next_cursor: string, has_more = false) =>
+  Response.json({
+    added,
+    modified: [],
+    removed: [],
+    next_cursor,
+    has_more,
+    transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE',
+  })
+
+function sandboxCredit(
+  reference: string,
+  transaction_id: string | null,
+  fields: Record<string, unknown> = {},
+) {
+  return {
+    transaction_id,
+    account_id: 'p-account',
+    amount: -125,
+    date: new Date().toISOString().slice(0, 10),
+    pending: false,
+    iso_currency_code: 'EUR',
+    original_description: 'SEPA ' + reference,
+    ...fields,
+  }
+}
+
+async function bankGrant(
+  admin: Owner,
+  accountId: string,
+  action: 'connect' | 'reconnect' | 'disconnect',
+) {
+  return grant(admin, { kind: 'open-banking', change: { action, accountId } })
+}
+
+test('reconciles Plaid booked credits once, safely resumes a throttled batch, and reauthorizes the same receiving account', async () => {
+  const { admin, app, accountId, create } = await setupBanking()
+  const deposit = await create('exact-credit')
+  const exception = await create('unknown-identity')
+  const pending = await create('pending-credit')
+  const shortfall = await create('shortfall-credit')
+  const first = sandboxCredit(deposit.instructions.reference, 'exact-credit')
+  const requests: (string | null)[] = []
+  let throttle = true
+  let consentLost = false
+  let removalCalls = 0
+  let itemNumber = 1
+  let rejectOldItem = false
+  const plaid = sandboxProvider((path, payload) => {
+    switch (path) {
+      case '/link/token/create':
+        expect(payload.country_codes).toEqual(['ES'])
+        if (payload.access_token) {
+          expect(payload.access_token).toBe('sandbox-access-1')
+          if (rejectOldItem)
+            return Response.json(
+              { error_code: 'ITEM_NOT_FOUND' },
+              { status: 400 },
+            )
+          expect(payload.products).toBeUndefined()
+        } else expect(payload.products).toEqual(['auth', 'transactions'])
+        return Response.json({ link_token: 'sandbox-link' })
+      case '/item/public_token/exchange':
+        return Response.json({
+          item_id: 'sandbox-item-' + itemNumber,
+          access_token: 'sandbox-access-' + itemNumber,
+        })
+      case '/auth/get':
+        return authAccounts()
+      case '/item/get':
+        return Response.json({ item: { error: null } })
+      case '/transactions/sync': {
+        expect(payload.options).toEqual({
+          account_id: 'p-account',
+          include_original_description: true,
+        })
+        const cursor =
+          typeof payload.cursor === 'string' ? payload.cursor : null
+        requests.push(cursor)
+        if (consentLost)
+          return Response.json(
+            { error_code: 'ITEM_LOGIN_REQUIRED' },
+            { status: 400 },
+          )
+        if (itemNumber === 2)
+          return ledgerPage(
+            [{ ...first, transaction_id: 'same-credit-new-item' }],
+            'new-item-cursor',
+          )
+        if (cursor === null) return ledgerPage([first], 'page-one', true)
+        if (cursor === 'page-one' && throttle)
+          return Response.json(
+            { error_code: 'RATE_LIMIT_EXCEEDED' },
+            { status: 429, headers: { 'Retry-After': '300' } },
+          )
+        return ledgerPage(
+          [
+            first,
+            sandboxCredit(exception.instructions.reference, null),
+            sandboxCredit(pending.instructions.reference, 'pending', {
+              pending: true,
+            }),
+            sandboxCredit(shortfall.instructions.reference, 'shortfall', {
+              amount: -100,
+            }),
+            sandboxCredit(pending.instructions.reference, 'other-account', {
+              account_id: 'other',
+            }),
+            sandboxCredit('unrelated', 'unrelated'),
+            sandboxCredit(pending.instructions.reference, 'debit', {
+              amount: 125,
+            }),
+          ],
+          'saved-cursor',
+        )
+      }
+      case '/item/remove':
+        removalCalls++
+        return removalCalls === 1
+          ? Response.json({ error_code: 'INSTITUTION_DOWN' }, { status: 503 })
+          : Response.json({ request_id: 'removed' })
+      default:
+        throw new Error('Unexpected Plaid request ' + path)
+    }
+  })
+  const api = new OpenBankingController(new BankConnections(db, plaid), service)
+  const jobs: { name: string; data: { id: string } }[] = []
+  const queue = {
+    async addBulk(entries: typeof jobs) {
+      jobs.push(...entries)
+      return []
+    },
+  }
+  const bank = new BankSync(db, plaid)
+  const job = (name: string, id = accountId) =>
+    handleDepositJob(
+      { name, data: { id } },
+      db,
+      queue,
+      app.proofs,
+      app.reconciliation,
+      bank,
+    )
+  const due = () =>
+    db.query(
+      'UPDATE bank_connections SET next_sync_at = now() WHERE account_id = $1',
+      [accountId],
+    )
+
+  await expect(
+    api.begin(admin.request(), accountId, {
+      action: 'connect',
+      grant: token(),
+    }),
+  ).rejects.toThrow('Fresh verification')
+  const attempt = await api.begin(admin.request(), accountId, {
+    action: 'connect',
+    grant: await bankGrant(admin, accountId, 'connect'),
+  })
+  expect((await api.list(admin.request())).accounts[0].status).toBe(
+    'awaiting-consent',
+  )
+  await api.complete(admin.request(), accountId, {
+    attemptId: attempt.attemptId,
+    publicToken: 'sandbox-public',
+  })
+  const stored = await db.query<{ access_token: string }>(
+    'SELECT access_token FROM bank_connections',
+  )
+  expect(stored.rows[0].access_token).not.toContain('sandbox-access-1')
+  expect(plaid.unseal(stored.rows[0].access_token)).toBe('sandbox-access-1')
+  await job('dispatch')
+  expect(jobs).toContainEqual({
+    name: 'bank-sync',
+    data: { id: accountId },
+    opts: expect.any(Object),
+  })
+
+  await job('bank-sync')
+  expect((await api.list(admin.request())).accounts[0]).toMatchObject({
+    status: 'connected',
+    lastSyncAt: null,
+    syncDelayed: true,
+  })
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(0)
+  expect(requests).toEqual([null, 'page-one'])
+  throttle = false
+  await due()
+  await job('bank-sync')
+  expect(requests).toEqual([null, 'page-one', null, 'page-one'])
+  expect((await api.list(admin.request())).accounts[0]).toMatchObject({
+    status: 'connected',
+    lastSyncAt: expect.any(Date),
+    syncDelayed: false,
+  })
+  const imported = await db.query<{ id: string; status: string }>(
+    'SELECT id, status FROM bank_receipts',
+  )
+  expect(imported.rows).toHaveLength(3)
+  for (const receipt of imported.rows) {
+    if (receipt.status === 'pending') await job('receipt', receipt.id)
+  }
+  expect(
+    (await depositById(db, app.session.merchant_id, deposit.id)).state,
+  ).toBe('confirmed')
+  expect(
+    (await depositById(db, app.session.merchant_id, pending.id)).state,
+  ).toBe('created')
+  const statuses = (await app.reconciliation.list(app.session, 1)).items
+  expect(statuses).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        candidateId: exception.id,
+        status: 'mismatch',
+        reviewReason: expect.stringContaining('transaction ID'),
+      }),
+      expect.objectContaining({
+        candidateId: shortfall.id,
+        status: 'shortfall',
+      }),
+    ]),
+  )
+
+  // The old account remains eligible following replacement, since it still has open deposits.
+  await changeAccount(admin, 'EUR', {
+    kind: 'replace-account',
+    accountId,
+    ...firstBank,
+  })
+  consentLost = true
+  await due()
+  await job('bank-sync')
+  expect(requests.at(-1)).toBe('saved-cursor')
+  expect((await api.list(admin.request())).accounts[0]).toMatchObject({
+    status: 'reconnect-required',
+    active: false,
+  })
+  consentLost = false
+  const renewal = await api.begin(admin.request(), accountId, {
+    action: 'reconnect',
+    grant: await bankGrant(admin, accountId, 'reconnect'),
+  })
+  await api.complete(admin.request(), accountId, {
+    attemptId: renewal.attemptId,
+  })
+  await job('bank-sync')
+  expect(requests.at(-1)).toBe('saved-cursor')
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+
+  consentLost = true
+  await due()
+  await job('bank-sync')
+  consentLost = false
+  rejectOldItem = true
+  const newLink = await api.begin(admin.request(), accountId, {
+    action: 'reconnect',
+    grant: await bankGrant(admin, accountId, 'reconnect'),
+  })
+  itemNumber = 2
+  await api.complete(admin.request(), accountId, {
+    attemptId: newLink.attemptId,
+    publicToken: 'new-public-token',
+  })
+  await job('bank-sync')
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+
+  await api.disconnect(admin.request(), accountId, {
+    grant: await bankGrant(admin, accountId, 'disconnect'),
+  })
+  expect((await api.list(admin.request())).accounts[0]).toMatchObject({
+    status: 'disconnected',
+    revocation: 'pending',
+  })
+  const priorRequests = requests.length
+  await job('bank-sync')
+  expect(requests).toHaveLength(priorRequests)
+  const removal = await db.query<{ id: string }>(
+    'SELECT id FROM bank_connection_removals ORDER BY item_id',
+  )
+  expect(removal.rows).toHaveLength(2)
+  await job('bank-remove', removal.rows[0].id)
+  expect((await api.list(admin.request())).accounts[0].revocation).toBe(
+    'pending',
+  )
+  await db.query('UPDATE bank_connection_removals SET due_at = now()')
+  for (const { id } of removal.rows) await job('bank-remove', id)
+  expect((await api.list(admin.request())).accounts[0].revocation).toBeNull()
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+})
+
+test('rejects mismatched consent, enforces tenant and role boundaries, and discards results from a disconnected run', async () => {
+  const { admin, app, accountId, create } = await setupBanking()
+  const deposit = await create('racing-credit')
+  let mismatch = true
+  let entered!: () => void
+  let respond!: (result: Response) => void
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const delayed = new Promise<Response>((resolve) => {
+    respond = resolve
+  })
+  const plaid = sandboxProvider((path) => {
+    switch (path) {
+      case '/link/token/create':
+        return Response.json({ link_token: 'link' })
+      case '/item/public_token/exchange':
+        return Response.json({
+          item_id: mismatch ? 'mismatched-item' : 'matching-item',
+          access_token: 'sandbox-access',
+        })
+      case '/auth/get':
+        return authAccounts(mismatch ? firstBank.iban : spanishAccount.iban)
+      case '/transactions/sync':
+        entered()
+        return delayed
+      case '/item/remove':
+        return Response.json({ request_id: 'removed' })
+      default:
+        throw new Error('Unexpected route ' + path)
+    }
+  })
+  const api = new OpenBankingController(new BankConnections(db, plaid), service)
+  const other = await provisionFirstAdmin(
+    db,
+    { slug: 'banking-other-merchant', name: 'Other merchant' },
+    otherEmail,
+  )
+  await controller.activate(request, { token: other?.raw, password })
+  const foreign = await signIn(otherEmail)
+  await expect(
+    api.begin(foreign.request(), accountId, {
+      action: 'connect',
+      grant: token(),
+    }),
+  ).rejects.toThrow('Receiving account unavailable')
+  expect((await api.list(foreign.request())).accounts).toEqual([])
+  await service.invite(app.session, staffEmail, 'agent')
+  await controller.activate(request, {
+    token: inboxLink('activation', staffEmail),
+    password,
+  })
+  const operator = await signIn(staffEmail)
+  await expect(
+    api.begin(operator.request(), accountId, {
+      action: 'connect',
+      grant: token(),
+    }),
+  ).rejects.toThrow('unavailable')
+  expect((await api.list(operator.request())).accounts[0].id).toBe(accountId)
+
+  const connect = async () =>
+    api.begin(admin.request(), accountId, {
+      action: 'connect',
+      grant: await bankGrant(admin, accountId, 'connect'),
+    })
+  const cancellation = await connect()
+  await api.cancel(admin.request(), accountId, {
+    attemptId: cancellation.attemptId,
+  })
+  await expect(
+    api.complete(admin.request(), accountId, {
+      attemptId: cancellation.attemptId,
+      publicToken: 'public',
+    }),
+  ).rejects.toThrow('attempt ended')
+  const wrongAccount = await connect()
+  await expect(
+    api.complete(admin.request(), accountId, {
+      attemptId: wrongAccount.attemptId,
+      publicToken: 'public',
+    }),
+  ).rejects.toThrow('same IBAN and currency')
+  expect((await api.list(admin.request())).accounts[0].status).toBe(
+    'disconnected',
+  )
+  mismatch = false
+  const attempt = await connect()
+  await api.complete(admin.request(), accountId, {
+    attemptId: attempt.attemptId,
+    publicToken: 'public',
+  })
+  const bank = new BankSync(db, plaid)
+  const running = bank.sync(accountId)
+  await started
+  await api.disconnect(admin.request(), accountId, {
+    grant: await bankGrant(admin, accountId, 'disconnect'),
+  })
+  respond(
+    ledgerPage(
+      [sandboxCredit(deposit.instructions.reference, 'racing-credit')],
+      'cursor',
+    ),
+  )
+  await running
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toEqual([])
+  expect(
+    (await depositById(db, app.session.merchant_id, deposit.id)).state,
+  ).toBe('created')
 })

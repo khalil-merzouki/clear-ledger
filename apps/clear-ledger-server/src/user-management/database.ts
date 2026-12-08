@@ -8,6 +8,7 @@ import {
 import { userManagementMigration } from './migrations/0001-user-management'
 import { merchantOnboardingMigration } from './migrations/0007-merchant-onboarding'
 import { demoMigration } from '../demo/migration'
+import { openBankingMigration } from '../open-banking/migration'
 
 export interface IdentityQuery {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -36,6 +37,7 @@ const migrations = [
   ['0005-demo-workspaces', demoMigration],
   ['0006-currency-receiving-accounts', currencyReceivingAccountMigration],
   ['0007-merchant-onboarding', merchantOnboardingMigration],
+  ['0008-open-banking', openBankingMigration],
 ] as const
 
 export const openIdentityDatabase = () =>

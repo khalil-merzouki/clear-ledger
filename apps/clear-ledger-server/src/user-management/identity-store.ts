@@ -212,6 +212,7 @@ export async function issueLink(
 
 export function operationKey(operation: Operation) {
   switch (operation.kind) {
+    case 'open-banking':
     case 'deposit-sensitive':
     case 'merchant-configuration':
       return `${operation.kind}:${digest(JSON.stringify(operation.change))}`

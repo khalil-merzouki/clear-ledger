@@ -51,6 +51,7 @@ export const depositsSchema = z.object({
   counts: queuesSchema,
 })
 const receiptSchema = z.object({
+  reviewReason: z.string().nullable().optional(),
   id: z.uuid(),
   externalId: z.string(),
   reference: z.string(),

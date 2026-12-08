@@ -8,6 +8,7 @@ import { DepositDetail } from './DepositDetail'
 import { currencies, decisionSchema, receiptsSchema } from './deposit-schema'
 import { useDepositUpdates } from './deposit-store'
 import { formatDate, formatMoney } from './deposits'
+import { BankConnectionsOverview } from '../merchant-configuration/open-banking'
 
 const decimal = z.string().regex(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/)
 const receiptForm = z.object({
@@ -129,7 +130,7 @@ export function Reconciliation() {
     <>
       <PageHeading
         title="Reconciliation"
-        description="Review incoming simulated bank receipts and transfer exceptions."
+        description="Review incoming bank receipts and transfer exceptions."
       >
         {role !== 'agent' && (data?.simulationEnabled || isDemo) && (
           <div className="demo-disabled-action">
@@ -145,6 +146,7 @@ export function Reconciliation() {
           </div>
         )}
       </PageHeading>
+      <BankConnectionsOverview enabled={Boolean(role) && !isDemo} />
       {error && (
         <p role="alert" className="error">
           {error}
@@ -245,7 +247,10 @@ export function Reconciliation() {
                     </span>
                   </td>
                   <td>{formatMoney(receipt.amount, receipt.currency)}</td>
-                  <td>{receipt.status}</td>
+                  <td>
+                    {receipt.status}
+                    {receipt.reviewReason && <p>{receipt.reviewReason}</p>}
+                  </td>
                   <td>
                     {receipt.candidateId && (
                       <button

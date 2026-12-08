@@ -13,8 +13,19 @@ import {
 } from './api'
 import { DepositIntegration } from './DepositIntegration'
 import { ReceivingAccounts } from './ReceivingAccounts'
+import {
+  BankConnectionControls,
+  useBankConnections,
+  useManageBankConnection,
+} from './open-banking'
 
-function ConfigurationWorkspace() {
+function ConfigurationWorkspace({
+  merchantId,
+  isDemo,
+}: {
+  merchantId: string
+  isDemo: boolean
+}) {
   const [configurations, setConfigurations] = useState<Configuration[]>([])
   const [currency, setCurrency] = useState<Currency>('EUR')
   const [action, setAction] = useState<VerifiedAction | null>(null)
@@ -22,6 +33,8 @@ function ConfigurationWorkspace() {
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const selected = configurations.find((config) => config.currency === currency)
+  const banks = useBankConnections(!isDemo)
+  const bankManager = useManageBankConnection(merchantId, banks.refresh)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -110,10 +123,26 @@ function ConfigurationWorkspace() {
           {notice}
         </p>
       )}
+      {banks.stale && (
+        <p role="status">Bank connection status is temporarily unavailable.</p>
+      )}
+      {bankManager.feedback}
       <ReceivingAccounts
         key={`${currency}-${selected.revision}`}
         configuration={selected}
         propose={propose}
+        bankControls={(id) => {
+          const account = banks.accounts.find((entry) => entry.id === id)
+          return (
+            account && (
+              <BankConnectionControls
+                account={account}
+                busy={bankManager.busy || Boolean(action)}
+                manage={bankManager.manage}
+              />
+            )
+          )
+        }}
       />
       {action && <StepUp action={action} onClose={() => setAction(null)} />}
     </div>
@@ -131,7 +160,11 @@ export function MerchantSettings() {
       <AdminPreview>
         {user?.role === 'admin' && (
           <>
-            <ConfigurationWorkspace key={user.merchant.id} />
+            <ConfigurationWorkspace
+              key={user.merchant.id}
+              merchantId={user.merchant.id}
+              isDemo={user.isDemo}
+            />
             <DepositIntegration key={user.merchant.id} />
           </>
         )}
