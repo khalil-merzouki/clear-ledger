@@ -14,7 +14,7 @@ const admin = {
   },
 } as const
 
-test('public landing offers demo and existing-user sign-in', async ({
+test('public landing offers merchant signup, demo, and existing-user sign-in', async ({
   page,
 }) => {
   await page.goto('/')
@@ -28,7 +28,7 @@ test('public landing offers demo and existing-user sign-in', async ({
     page.getByRole('link', { name: 'Try the demo' }),
   ).toHaveAttribute('href', '/demo')
   await expect(
-    page.getByRole('link', { name: 'Sign in to ClearLedger' }),
+    page.getByRole('link', { name: 'Sign in', exact: true }),
   ).toHaveAttribute('href', '/login')
   await expect(
     page.getByText('No real money moves.', { exact: false }),
@@ -117,5 +117,7 @@ test('starts a seeded demo immediately, confirms role switching, and restarts da
 
   await page.getByRole('button', { name: 'Restart demo' }).click()
   await expect(page.getByLabel('Try role')).toHaveValue('admin')
-  await expect(page.getByRole('status')).toHaveText('Demo data restored.')
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Demo data restored.' }),
+  ).toBeVisible()
 })

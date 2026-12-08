@@ -1,3 +1,4 @@
+import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
 import { firstValueFrom } from 'rxjs'
 import {
   DepositOperationsController,
@@ -50,6 +51,7 @@ import {
   merchantConfigurationMigration,
 } from '../src/merchant-configuration/migration'
 import { userManagementMigration } from '../src/user-management/migrations/0001-user-management'
+import { OnboardingService } from '../src/user-management/onboarding.service'
 import { provisionFirstAdmin } from '../src/user-management/provision'
 import type { Operation } from '../src/user-management/schemas'
 import {
@@ -115,6 +117,32 @@ function cookieJar() {
   }
 }
 
+function signupCookieJar() {
+  const values = new Map<string, string>()
+  return {
+    request: () => ({
+      ...request,
+      headers: {
+        origin,
+        cookie: [...values].map(([key, value]) => key + '=' + value).join('; '),
+      },
+    }),
+    response: {
+      cookie(
+        name: string,
+        value: string,
+        options: { httpOnly: boolean; sameSite: string },
+      ) {
+        expect(options).toMatchObject({ httpOnly: true, sameSite: 'strict' })
+        values.set(name, value)
+      },
+      clearCookie(name: string) {
+        values.delete(name)
+      },
+    },
+  }
+}
+
 async function signIn(recipient = email, secret = password) {
   const { id } = await controller.startPassword(request, {
     email: recipient,
@@ -158,6 +186,7 @@ test.beforeEach(async () => {
       sql === merchantConfigurationMigration ||
       sql === activeReceivingAccountMigration ||
       sql === depositMigration ||
+      sql === merchantOnboardingMigration ||
       sql === demoMigration ||
       sql === currencyReceivingAccountMigration
     ) {
@@ -178,9 +207,9 @@ test.beforeEach(async () => {
   links = []
   codes = []
   linkDelivery = 'sent'
-  service = new IdentityService(db, {
-    async link(kind, email, raw) {
-      links.push({ kind, email, raw })
+  const onboarding = new OnboardingService(db, {
+    async onboarding(kind, email, raw) {
+      links.push({ kind, email, raw: raw ?? '' })
       return linkDelivery
     },
     async code(kind, email, code) {
@@ -188,11 +217,302 @@ test.beforeEach(async () => {
       return 'sent'
     },
   })
+  service = new IdentityService(
+    db,
+    {
+      async link(kind, email, raw) {
+        links.push({ kind, email, raw })
+        return linkDelivery
+      },
+      async code(kind, email, code) {
+        codes.push({ kind, email, code })
+        return 'sent'
+      },
+    },
+    onboarding,
+  )
   controller = new IdentityController(service)
   await service.onModuleInit()
 })
 
 test.afterEach(async () => service.onModuleDestroy())
+
+const signupMerchant = {
+  name: 'Fictional Merchant',
+  businessRegistrationNumber: 'SIM-100',
+  accounts: [
+    {
+      currency: 'EUR',
+      iban: 'NL87CLDG0000000001',
+      bic: 'CLDGNL00',
+      label: null,
+    },
+    {
+      currency: 'USD',
+      iban: 'NL60CLDG0000000002',
+      bic: 'CLDGNL00',
+      label: null,
+    },
+  ],
+}
+
+test('self-service signup verifies email, provisions the tenant, and enables invitations', async () => {
+  const signup = signupCookieJar()
+  const otherBrowser = signupCookieJar()
+  await expect(
+    controller.signup(
+      { headers: { origin: 'https://untrusted.example' } },
+      signup.response,
+      { email, password },
+    ),
+  ).rejects.toThrow('Untrusted request origin')
+  expect(
+    await controller.signup(signup.request(), signup.response, {
+      email: email.toUpperCase(),
+      password,
+    }),
+  ).toEqual({ accepted: true })
+  expect((await db.query('SELECT id FROM merchants')).rowCount).toBe(0)
+  await expect(
+    controller.createMerchant(
+      signup.request(),
+      signup.response,
+      signupMerchant,
+    ),
+  ).rejects.toThrow()
+
+  const initial = inboxLink('confirm', email)
+  await db.query('UPDATE merchant_signups SET confirmation_expires_at = now()')
+  await expect(
+    controller.confirmSignup(signup.request(), signup.response, {
+      token: initial,
+    }),
+  ).rejects.toThrow()
+  await controller.resendSignup(request, { email })
+  const replaced = inboxLink('confirm', email)
+  await controller.resendSignup(request, { email })
+  const current = inboxLink('confirm', email)
+  expect(current).not.toBe(replaced)
+  await expect(
+    controller.confirmSignup(signup.request(), signup.response, {
+      token: replaced,
+    }),
+  ).rejects.toThrow()
+  expect(
+    await controller.confirmSignup(
+      otherBrowser.request(),
+      otherBrowser.response,
+      { token: current },
+    ),
+  ).toEqual({ passwordRequired: true })
+  await expect(
+    controller.confirmSignup(otherBrowser.request(), otherBrowser.response, {
+      token: current,
+      password: nextPassword,
+    }),
+  ).rejects.toThrow()
+  expect(
+    await controller.confirmSignup(signup.request(), signup.response, {
+      token: current,
+    }),
+  ).toEqual({ passwordRequired: false })
+  await expect(
+    controller.confirmSignup(signup.request(), signup.response, {
+      token: current,
+    }),
+  ).rejects.toThrow()
+  expect(await controller.signupSetup(signup.request())).toEqual({ email })
+  await expect(controller.current(signup.request())).rejects.toThrow()
+  await expect(
+    controller.createMerchant(signup.request(), signup.response, {
+      ...signupMerchant,
+      accounts: signupMerchant.accounts.slice(1),
+    }),
+  ).rejects.toThrow()
+  await expect(
+    controller.createMerchant(signup.request(), signup.response, {
+      ...signupMerchant,
+      accounts: [signupMerchant.accounts[0], signupMerchant.accounts[0]],
+    }),
+  ).rejects.toThrow()
+  expect((await db.query('SELECT id FROM merchants')).rowCount).toBe(0)
+
+  // A failure after the EUR account was written must roll back the entire workspace.
+  await db.query(
+    "ALTER TABLE receiving_accounts ADD CONSTRAINT test_reject_usd CHECK (currency <> 'USD')",
+  )
+  await expect(
+    controller.createMerchant(
+      signup.request(),
+      signup.response,
+      signupMerchant,
+    ),
+  ).rejects.toThrow('test_reject_usd')
+  expect((await db.query('SELECT id FROM merchants')).rowCount).toBe(0)
+  expect((await db.query('SELECT id FROM merchant_users')).rowCount).toBe(0)
+  expect((await db.query('SELECT id FROM receiving_accounts')).rowCount).toBe(0)
+  await db.query(
+    'ALTER TABLE receiving_accounts DROP CONSTRAINT test_reject_usd',
+  )
+
+  const setupRequest = signup.request()
+  expect(
+    await controller.createMerchant(
+      setupRequest,
+      signup.response,
+      signupMerchant,
+    ),
+  ).toEqual({ authenticated: true })
+  await expect(
+    controller.createMerchant(setupRequest, signup.response, signupMerchant),
+  ).rejects.toThrow()
+  const admin = await controller.current(signup.request())
+  expect(admin).toMatchObject({
+    email,
+    status: 'active',
+    role: 'admin',
+    merchant: { name: signupMerchant.name },
+  })
+  expect(
+    await resolveReceivingAccount(db, admin.merchant.id, 'USD'),
+  ).toMatchObject(signupMerchant.accounts[1])
+  expect(
+    await resolveReceivingAccount(db, admin.merchant.id, 'CHF'),
+  ).toMatchObject(signupMerchant.accounts[0])
+  expect(
+    (await db.query('SELECT business_registration_number FROM merchants')).rows,
+  ).toEqual([{ business_registration_number: 'SIM-100' }])
+  expect(
+    await controller.invite(signup.request(), {
+      email: staffEmail,
+      role: 'agent',
+    }),
+  ).toMatchObject({ user: { status: 'pending', email: staffEmail } })
+  expect(
+    await controller.signup(otherBrowser.request(), otherBrowser.response, {
+      email,
+      password,
+    }),
+  ).toEqual({ accepted: true })
+  expect(links.at(-1)).toMatchObject({ kind: 'existing', email })
+})
+
+test('verified signup resumes through sign-in, recovers its password, and expires', async () => {
+  const signup = signupCookieJar()
+  const resumed = signupCookieJar()
+  await controller.signup(signup.request(), signup.response, {
+    email,
+    password,
+  })
+  expect(
+    await controller.confirmSignup(resumed.request(), resumed.response, {
+      token: inboxLink('confirm', email),
+      password,
+    }),
+  ).toEqual({ passwordRequired: false })
+  const expiry = async () =>
+    (
+      await db.query<{ expires_at: Date }>(
+        'SELECT expires_at FROM merchant_signups WHERE email = $1',
+        [email],
+      )
+    ).rows[0].expires_at
+  const deadline = await expiry()
+  expect(deadline.getTime() - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000)
+  expect(deadline.getTime() - Date.now()).toBeLessThanOrEqual(
+    24 * 60 * 60 * 1000,
+  )
+  await controller.requestReset(request, { email })
+  const recovery = inboxLink('recover', email)
+  await controller.recoverSignup(resumed.request(), resumed.response, {
+    token: recovery,
+    password: nextPassword,
+  })
+  expect(await expiry()).toEqual(deadline)
+  await expect(
+    controller.recoverSignup(resumed.request(), resumed.response, {
+      token: recovery,
+      password,
+    }),
+  ).rejects.toThrow()
+  await expect(controller.signupSetup(resumed.request())).rejects.toThrow()
+
+  const { id } = await controller.startPassword(request, {
+    email,
+    password: nextPassword,
+  })
+  await db.query(
+    "UPDATE auth_challenges SET issued_at = now() - interval '61 seconds' WHERE id = $1",
+    [id],
+  )
+  const priorCodes = codes.length
+  await controller.resendLogin(request, { id })
+  expect(codes.length).toBe(priorCodes + 1)
+  expect(
+    await controller.verifyLogin(request, resumed.response, {
+      id,
+      code: inboxCode('login', email),
+    }),
+  ).toEqual({ authenticated: false, setupRequired: true })
+  expect(await controller.signupSetup(resumed.request())).toEqual({ email })
+  await expect(controller.current(resumed.request())).rejects.toThrow()
+  await db.query(
+    'UPDATE merchant_signups SET expires_at = now() WHERE email = $1',
+    [email],
+  )
+  await expect(controller.signupSetup(resumed.request())).rejects.toThrow()
+  await expect(
+    controller.createMerchant(
+      resumed.request(),
+      resumed.response,
+      signupMerchant,
+    ),
+  ).rejects.toThrow()
+  await controller.signup(signup.request(), signup.response, {
+    email,
+    password,
+  })
+  expect(
+    await controller.confirmSignup(signup.request(), signup.response, {
+      token: inboxLink('confirm', email),
+    }),
+  ).toEqual({ passwordRequired: false })
+})
+
+test('a team invitation takes precedence over a verified but incomplete signup', async () => {
+  const initial = await provisionFirstAdmin(db, merchant, email)
+  await controller.activate(request, { token: initial?.raw, password })
+  const teamAdmin = await signIn()
+  const signup = signupCookieJar()
+  await controller.signup(signup.request(), signup.response, {
+    email: staffEmail,
+    password,
+  })
+  await controller.confirmSignup(signup.request(), signup.response, {
+    token: inboxLink('confirm', staffEmail),
+  })
+  await controller.invite(teamAdmin.request(), {
+    email: staffEmail,
+    role: 'agent',
+  })
+  await expect(
+    controller.createMerchant(
+      signup.request(),
+      signup.response,
+      signupMerchant,
+    ),
+  ).rejects.toThrow()
+  expect((await db.query('SELECT id FROM merchants')).rowCount).toBe(1)
+  await controller.activate(request, {
+    token: inboxLink('activation', staffEmail),
+    password,
+  })
+  const agent = await signIn(staffEmail)
+  expect(await controller.current(agent.request())).toMatchObject({
+    role: 'agent',
+    merchant: { name: merchant.name },
+  })
+})
 
 test('invitation, activation, password and code sign-in, expiry and sign-out', async () => {
   await migrateIdentity(db)

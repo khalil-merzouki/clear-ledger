@@ -206,9 +206,9 @@ async function setAccountActive(
 async function insertAccount(
   db: IdentityQuery,
   scope: string[],
-  change: Extract<
-    ConfigurationChange,
-    { kind: 'add-account' | 'replace-account' }
+  change: Pick<
+    Extract<ConfigurationChange, { kind: 'add-account' }>,
+    'iban' | 'bic' | 'label'
   >,
 ) {
   const result = await db.query<{ id: string }>(
@@ -224,4 +224,24 @@ async function insertAccount(
       'This IBAN is already registered for this currency',
     )
   return account.id
+}
+
+export async function provisionReceivingAccount(
+  db: IdentityClient,
+  admin: { id: string; merchant_id: string },
+  account: Pick<
+    Extract<ConfigurationChange, { kind: 'add-account' }>,
+    'currency' | 'iban' | 'bic' | 'label'
+  >,
+) {
+  const scope = [admin.merchant_id, account.currency]
+  await db.query(
+    'INSERT INTO merchant_currencies (merchant_id, currency, revision) VALUES ($1, $2, 1)',
+    scope,
+  )
+  const id = await insertAccount(db, scope, account)
+  await db.query(
+    "INSERT INTO merchant_configuration_events (merchant_id, currency, actor_id, action, entity_id, revision) VALUES ($1, $2, $3, 'add-account', $4, 1)",
+    [...scope, admin.id, id],
+  )
 }

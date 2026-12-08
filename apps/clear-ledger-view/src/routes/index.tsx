@@ -27,11 +27,11 @@ function LandingPage() {
             workspace—with the right actions available to each role.
           </p>
           <div className="landing-actions">
-            <Link className="button primary landing-primary" to="/demo">
-              Try the demo <ArrowRight size={17} />
+            <Link className="button primary landing-primary" to="/signup">
+              Create a new account <ArrowRight size={17} />
             </Link>
-            <Link className="landing-secondary" to="/login">
-              Sign in to ClearLedger
+            <Link className="landing-secondary" to="/demo">
+              Try the demo
             </Link>
           </div>
           <p className="landing-note">

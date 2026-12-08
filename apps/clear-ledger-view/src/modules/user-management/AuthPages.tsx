@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { startAuthentication } from '@simplewebauthn/browser'
 import { Landmark } from 'lucide-react'
+import { z } from 'zod'
 import {
   assertionOptions,
   challengeSchema,
@@ -45,6 +46,7 @@ export function Login() {
   const refresh = useSession((state) => state.refresh)
 
   async function complete() {
+    sessionStorage.removeItem('clearledger_demo_mode')
     if (!(await refresh())) throw new Error('No authenticated session')
     await navigate({ to: '/deposits' })
   }
@@ -67,8 +69,13 @@ export function Login() {
     const data = new FormData(event.currentTarget)
     void run(async () => {
       if (id) {
-        await post('auth/password/verify', { id, code: data.get('code') })
-        await complete()
+        const result = await post(
+          'auth/password/verify',
+          { id, code: data.get('code') },
+          z.object({ setupRequired: z.boolean().optional() }),
+        )
+        if (result.setupRequired) await navigate({ to: '/merchant-setup' })
+        else await complete()
       } else {
         const parsed = emailSchema.safeParse(email)
         if (!parsed.success) return setError('Enter your work email.')
@@ -191,6 +198,9 @@ export function Login() {
             <Link className="text-button" to="/forgot-password">
               Forgot password?
             </Link>
+            <Link className="text-button" to="/signup">
+              Create a new account
+            </Link>
           </>
         )}
         {error && (
@@ -204,7 +214,11 @@ export function Login() {
   )
 }
 
-export function PasswordLink({ kind }: { kind: 'activation' | 'reset' }) {
+export function PasswordLink({
+  kind,
+}: {
+  kind: 'activation' | 'reset' | 'signup-recovery'
+}) {
   const [token] = useState(() =>
     new URLSearchParams(window.location.hash.slice(1)).get('token'),
   )
@@ -213,6 +227,12 @@ export function PasswordLink({ kind }: { kind: 'activation' | 'reset' }) {
   const [busy, setBusy] = useState(false)
   const refresh = useSession((state) => state.refresh)
   const activate = kind === 'activation'
+  const recoveringSignup = kind === 'signup-recovery'
+  const endpoint = activate
+    ? 'auth/activate'
+    : recoveringSignup
+      ? 'auth/signup/recover'
+      : 'auth/reset/complete'
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -225,12 +245,12 @@ export function PasswordLink({ kind }: { kind: 'activation' | 'reset' }) {
     setBusy(true)
     setError('')
     try {
-      await post(activate ? 'auth/activate' : 'auth/reset/complete', {
+      await post(endpoint, {
         token,
         password,
       })
       history.replaceState(history.state, '', window.location.pathname)
-      if (!activate) await refresh()
+      if (kind === 'reset') await refresh()
       setComplete(true)
     } catch (failure) {
       setError(message(failure))
@@ -245,7 +265,11 @@ export function PasswordLink({ kind }: { kind: 'activation' | 'reset' }) {
     >
       {complete ? (
         <p role="status">
-          {activate ? 'Your account is active.' : 'Your password was reset.'}
+          {activate
+            ? 'Your account is active.'
+            : recoveringSignup
+              ? 'Your password was reset. Sign in to resume setup if your email is confirmed. Otherwise, check your inbox for a new confirmation link.'
+              : 'Your password was reset.'}
         </p>
       ) : !token ? (
         <p role="alert">Open the link from your ClearLedger email.</p>

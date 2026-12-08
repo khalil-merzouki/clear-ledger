@@ -11,15 +11,19 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActivateRouteImport } from './routes/activate'
+import { Route as ConfirmSignupRouteImport } from './routes/confirm-signup'
 import { Route as DemoRouteImport } from './routes/demo'
 import { Route as DepositsRouteImport } from './routes/deposits'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MerchantSettingsRouteImport } from './routes/merchant-settings'
+import { Route as MerchantSetupRouteImport } from './routes/merchant-setup'
 import { Route as ReconciliationRouteImport } from './routes/reconciliation'
+import { Route as RecoverSignupRouteImport } from './routes/recover-signup'
 import { Route as RecoveryRouteImport } from './routes/recovery'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SecurityRouteImport } from './routes/security'
+import { Route as SignupRouteImport } from './routes/signup'
 import { Route as TeamAccessRouteImport } from './routes/team-access'
 
 const IndexRoute = IndexRouteImport.update({
@@ -30,6 +34,11 @@ const IndexRoute = IndexRouteImport.update({
 const ActivateRoute = ActivateRouteImport.update({
   id: '/activate',
   path: '/activate',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ConfirmSignupRoute = ConfirmSignupRouteImport.update({
+  id: '/confirm-signup',
+  path: '/confirm-signup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DemoRoute = DemoRouteImport.update({
@@ -57,9 +66,19 @@ const MerchantSettingsRoute = MerchantSettingsRouteImport.update({
   path: '/merchant-settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MerchantSetupRoute = MerchantSetupRouteImport.update({
+  id: '/merchant-setup',
+  path: '/merchant-setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ReconciliationRoute = ReconciliationRouteImport.update({
   id: '/reconciliation',
   path: '/reconciliation',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RecoverSignupRoute = RecoverSignupRouteImport.update({
+  id: '/recover-signup',
+  path: '/recover-signup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RecoveryRoute = RecoveryRouteImport.update({
@@ -77,6 +96,11 @@ const SecurityRoute = SecurityRouteImport.update({
   path: '/security',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SignupRoute = SignupRouteImport.update({
+  id: '/signup',
+  path: '/signup',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TeamAccessRoute = TeamAccessRouteImport.update({
   id: '/team-access',
   path: '/team-access',
@@ -86,44 +110,56 @@ const TeamAccessRoute = TeamAccessRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/activate': typeof ActivateRoute
+  '/confirm-signup': typeof ConfirmSignupRoute
   '/demo': typeof DemoRoute
   '/deposits': typeof DepositsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/merchant-settings': typeof MerchantSettingsRoute
+  '/merchant-setup': typeof MerchantSetupRoute
   '/reconciliation': typeof ReconciliationRoute
+  '/recover-signup': typeof RecoverSignupRoute
   '/recovery': typeof RecoveryRoute
   '/reset-password': typeof ResetPasswordRoute
   '/security': typeof SecurityRoute
+  '/signup': typeof SignupRoute
   '/team-access': typeof TeamAccessRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/activate': typeof ActivateRoute
+  '/confirm-signup': typeof ConfirmSignupRoute
   '/demo': typeof DemoRoute
   '/deposits': typeof DepositsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/merchant-settings': typeof MerchantSettingsRoute
+  '/merchant-setup': typeof MerchantSetupRoute
   '/reconciliation': typeof ReconciliationRoute
+  '/recover-signup': typeof RecoverSignupRoute
   '/recovery': typeof RecoveryRoute
   '/reset-password': typeof ResetPasswordRoute
   '/security': typeof SecurityRoute
+  '/signup': typeof SignupRoute
   '/team-access': typeof TeamAccessRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/activate': typeof ActivateRoute
+  '/confirm-signup': typeof ConfirmSignupRoute
   '/demo': typeof DemoRoute
   '/deposits': typeof DepositsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/merchant-settings': typeof MerchantSettingsRoute
+  '/merchant-setup': typeof MerchantSetupRoute
   '/reconciliation': typeof ReconciliationRoute
+  '/recover-signup': typeof RecoverSignupRoute
   '/recovery': typeof RecoveryRoute
   '/reset-password': typeof ResetPasswordRoute
   '/security': typeof SecurityRoute
+  '/signup': typeof SignupRoute
   '/team-access': typeof TeamAccessRoute
 }
 export interface FileRouteTypes {
@@ -131,58 +167,74 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/activate'
+    | '/confirm-signup'
     | '/demo'
     | '/deposits'
     | '/forgot-password'
     | '/login'
     | '/merchant-settings'
+    | '/merchant-setup'
     | '/reconciliation'
+    | '/recover-signup'
     | '/recovery'
     | '/reset-password'
     | '/security'
+    | '/signup'
     | '/team-access'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/activate'
+    | '/confirm-signup'
     | '/demo'
     | '/deposits'
     | '/forgot-password'
     | '/login'
     | '/merchant-settings'
+    | '/merchant-setup'
     | '/reconciliation'
+    | '/recover-signup'
     | '/recovery'
     | '/reset-password'
     | '/security'
+    | '/signup'
     | '/team-access'
   id:
     | '__root__'
     | '/'
     | '/activate'
+    | '/confirm-signup'
     | '/demo'
     | '/deposits'
     | '/forgot-password'
     | '/login'
     | '/merchant-settings'
+    | '/merchant-setup'
     | '/reconciliation'
+    | '/recover-signup'
     | '/recovery'
     | '/reset-password'
     | '/security'
+    | '/signup'
     | '/team-access'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ActivateRoute: typeof ActivateRoute
+  ConfirmSignupRoute: typeof ConfirmSignupRoute
   DemoRoute: typeof DemoRoute
   DepositsRoute: typeof DepositsRoute
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
   MerchantSettingsRoute: typeof MerchantSettingsRoute
+  MerchantSetupRoute: typeof MerchantSetupRoute
   ReconciliationRoute: typeof ReconciliationRoute
+  RecoverSignupRoute: typeof RecoverSignupRoute
   RecoveryRoute: typeof RecoveryRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SecurityRoute: typeof SecurityRoute
+  SignupRoute: typeof SignupRoute
   TeamAccessRoute: typeof TeamAccessRoute
 }
 
@@ -200,6 +252,13 @@ declare module '@tanstack/react-router' {
       path: '/activate'
       fullPath: '/activate'
       preLoaderRoute: typeof ActivateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/confirm-signup': {
+      id: '/confirm-signup'
+      path: '/confirm-signup'
+      fullPath: '/confirm-signup'
+      preLoaderRoute: typeof ConfirmSignupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/demo': {
@@ -237,11 +296,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MerchantSettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/merchant-setup': {
+      id: '/merchant-setup'
+      path: '/merchant-setup'
+      fullPath: '/merchant-setup'
+      preLoaderRoute: typeof MerchantSetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/reconciliation': {
       id: '/reconciliation'
       path: '/reconciliation'
       fullPath: '/reconciliation'
       preLoaderRoute: typeof ReconciliationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/recover-signup': {
+      id: '/recover-signup'
+      path: '/recover-signup'
+      fullPath: '/recover-signup'
+      preLoaderRoute: typeof RecoverSignupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/recovery': {
@@ -265,6 +338,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SecurityRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/signup': {
+      id: '/signup'
+      path: '/signup'
+      fullPath: '/signup'
+      preLoaderRoute: typeof SignupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/team-access': {
       id: '/team-access'
       path: '/team-access'
@@ -278,15 +358,19 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ActivateRoute: ActivateRoute,
+  ConfirmSignupRoute: ConfirmSignupRoute,
   DemoRoute: DemoRoute,
   DepositsRoute: DepositsRoute,
   ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
   MerchantSettingsRoute: MerchantSettingsRoute,
+  MerchantSetupRoute: MerchantSetupRoute,
   ReconciliationRoute: ReconciliationRoute,
+  RecoverSignupRoute: RecoverSignupRoute,
   RecoveryRoute: RecoveryRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SecurityRoute: SecurityRoute,
+  SignupRoute: SignupRoute,
   TeamAccessRoute: TeamAccessRoute,
 }
 export const routeTree = rootRouteImport

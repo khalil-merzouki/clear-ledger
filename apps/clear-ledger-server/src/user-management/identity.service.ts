@@ -22,6 +22,7 @@ import {
   type IdentityDatabase,
 } from './database'
 import { IdentityMail } from './mail'
+import { OnboardingService } from './onboarding.service'
 import {
   checkGrant,
   findChallenge,
@@ -68,6 +69,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
       IdentityMail,
       'link' | 'code'
     > = new IdentityMail(),
+    readonly onboarding = new OnboardingService(pool),
   ) {}
 
   onModuleInit() {
@@ -125,7 +127,12 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
   async startPassword(email: string, password: string, ip: string) {
     await this.publicThrottle('password', email, ip)
     const user = await userByEmail(this.pool, email)
-    const valid = await verifyPassword(password, user?.password_hash)
+    const signup = user ? undefined : await this.onboarding.pending(email)
+    const valid = await verifyPassword(
+      password,
+      user?.password_hash ?? signup?.password_hash,
+    )
+    if (valid && signup) return this.onboarding.startResume(signup)
     const { id } = await this.issueCode(
       'login',
       valid && user?.status === 'active' ? user : undefined,
@@ -140,6 +147,10 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
     session?: Session,
   ) {
     await throttle(this.pool, `resend:${ip}`, 60, 900)
+    if (kind === 'login' && (await this.onboarding.isResumeChallenge(id))) {
+      await this.onboarding.resendResume(id)
+      return { accepted: true }
+    }
     const code = emailCode()
     const user = await transaction(this.pool, async (db) => {
       const initial = await findChallenge(db, id, `${kind}-email`)
@@ -241,6 +252,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
       if (user && user.status !== 'pending') return issueLink(db, user, 'reset')
     })
     if (link) void this.mail.link('reset', link.email, link.raw)
+    else await this.onboarding.requestRecovery(email)
   }
 
   async consumeLink(

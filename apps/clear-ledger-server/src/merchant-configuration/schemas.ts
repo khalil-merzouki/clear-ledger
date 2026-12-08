@@ -34,15 +34,19 @@ const base = {
   revision: z.int().min(0).max(2147483646),
 }
 
-const bankDetails = { iban, bic, label: label.nullable() }
+export const receivingAccountDetails = { iban, bic, label: label.nullable() }
 
 export const configurationChangeSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ ...base, kind: z.literal('add-account'), ...bankDetails }),
+  z.strictObject({
+    ...base,
+    kind: z.literal('add-account'),
+    ...receivingAccountDetails,
+  }),
   z.strictObject({
     ...base,
     kind: z.literal('replace-account'),
     accountId: id,
-    ...bankDetails,
+    ...receivingAccountDetails,
   }),
   z.strictObject({
     ...base,

@@ -273,9 +273,9 @@ async function addDeposit(
   await db.query(
     `INSERT INTO deposits
        (id, merchant_id, order_reference, customer_reference, amount_minor, currency,
-        receiving_account_id, iban, bic, account_label, transfer_reference, state,
+        receiving_account_id, account_currency, iban, bic, account_label, transfer_reference, state,
         preconfirmed_at, confirmation_kind)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $6, $8, $9, $10, $11, $12,
         CASE WHEN $12 = 'pre-confirmed' THEN now() END,
         CASE WHEN $12 = 'confirmed' THEN 'exact' END)`,
     [
@@ -359,6 +359,9 @@ async function deleteWorkspaceData(db: IdentityClient, merchantId: string) {
     'DELETE FROM merchant_configuration_events WHERE merchant_id = $1',
     [merchantId],
   )
+  await db.query('DELETE FROM legacy_routing_rules WHERE merchant_id = $1', [
+    merchantId,
+  ])
   await db.query('DELETE FROM receiving_accounts WHERE merchant_id = $1', [
     merchantId,
   ])

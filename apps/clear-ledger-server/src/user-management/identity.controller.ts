@@ -13,12 +13,14 @@ import {
 } from '@nestjs/common'
 import { z } from 'zod'
 import {
+  readCookie,
   requireSameOrigin,
   sessionToken,
   type IdentityRequest as Request,
 } from './http-session'
 import { IdentityService } from './identity.service'
 import { publicSession } from './identity-store'
+import { merchantSetupSchema } from './onboarding.schemas'
 import { authConfiguration, policy, sessionCookie } from './security'
 import {
   assertion,
@@ -51,6 +53,9 @@ const codeBody = idBody.extend({ code: codeSchema })
 const assertionBody = idBody.extend({ credential: assertion })
 const passwordBody = z.object({ token: secretSchema, password: passwordSchema })
 const emailBody = z.object({ email: emailSchema })
+const signupBrowserCookie = 'clearledger_signup_browser'
+const signupSetupCookie = 'clearledger_signup_setup'
+const hours = (value: number) => value * 60 * 60 * 1000
 const grantBody = z.object({ grant: secretSchema })
 
 @Controller()
@@ -80,6 +85,115 @@ export class IdentityController {
       maxAge: policy.sessionHours * 60 * 60 * 1000,
     })
     return { authenticated: true }
+  }
+
+  private signupCookie(request: Request, name: string) {
+    return secretSchema.safeParse(readCookie(request, name)).data
+  }
+
+  private setSignupCookie(
+    response: Response,
+    name: string,
+    value: string,
+    maxAge: number,
+  ) {
+    response.cookie(name, value, { ...this.cookieOptions(), maxAge })
+  }
+
+  @Post('auth/signup')
+  async signup(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Body() body: unknown,
+  ) {
+    requireSameOrigin(request, this.config.origin)
+    const data = input(emailBody.extend({ password: passwordSchema }), body)
+    const browser = await this.identity.onboarding.signUp(
+      data.email,
+      data.password,
+      request.ip ?? 'local',
+      this.signupCookie(request, signupBrowserCookie),
+    )
+    this.setSignupCookie(response, signupBrowserCookie, browser, hours(7 * 24))
+    return { accepted: true }
+  }
+
+  @Post('auth/signup/resend')
+  async resendSignup(@Req() request: Request, @Body() body: unknown) {
+    requireSameOrigin(request, this.config.origin)
+    await this.identity.onboarding.resend(
+      input(emailBody, body).email,
+      request.ip ?? 'local',
+    )
+    return { accepted: true }
+  }
+
+  @Post('auth/signup/confirm')
+  async confirmSignup(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Body() body: unknown,
+  ) {
+    requireSameOrigin(request, this.config.origin)
+    const data = input(
+      z.object({
+        token: secretSchema,
+        password: z.string().min(1).max(128).optional(),
+      }),
+      body,
+    )
+    const result = await this.identity.onboarding.confirm(
+      data.token,
+      request.ip ?? 'local',
+      this.signupCookie(request, signupBrowserCookie),
+      data.password,
+    )
+    if (!result.passwordRequired) {
+      this.setSignupCookie(response, signupSetupCookie, result.setup, hours(24))
+      response.clearCookie(signupBrowserCookie, this.cookieOptions())
+    }
+    return { passwordRequired: result.passwordRequired }
+  }
+
+  @Post('auth/signup/recover')
+  async recoverSignup(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Body() body: unknown,
+  ) {
+    requireSameOrigin(request, this.config.origin)
+    const data = input(passwordBody, body)
+    const browser = await this.identity.onboarding.recover(
+      data.token,
+      data.password,
+      request.ip ?? 'local',
+    )
+    this.setSignupCookie(response, signupBrowserCookie, browser, hours(7 * 24))
+    response.clearCookie(signupSetupCookie, this.cookieOptions())
+    return { reset: true }
+  }
+
+  @Header('Cache-Control', 'no-store')
+  @Get('auth/signup/setup')
+  signupSetup(@Req() request: Request) {
+    return this.identity.onboarding.checkSetup(
+      this.signupCookie(request, signupSetupCookie),
+    )
+  }
+
+  @Post('auth/signup/setup')
+  async createMerchant(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Body() body: unknown,
+  ) {
+    requireSameOrigin(request, this.config.origin)
+    const session = await this.identity.onboarding.complete(
+      this.signupCookie(request, signupSetupCookie),
+      input(merchantSetupSchema, body),
+    )
+    response.clearCookie(signupSetupCookie, this.cookieOptions())
+    return this.setSession(response, session)
   }
 
   @Header('Cache-Control', 'no-store')
@@ -139,6 +253,14 @@ export class IdentityController {
   ) {
     requireSameOrigin(request, this.config.origin)
     const data = input(codeBody, body)
+    if (await this.identity.onboarding.isResumeChallenge(data.id)) {
+      const setup = await this.identity.onboarding.verifyResume(
+        data.id,
+        data.code,
+      )
+      this.setSignupCookie(response, signupSetupCookie, setup, hours(24))
+      return { authenticated: false, setupRequired: true }
+    }
     return this.setSession(
       response,
       await this.identity.verifyCode(data.id, data.code, 'login'),

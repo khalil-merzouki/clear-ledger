@@ -1,3 +1,4 @@
+import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
 import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { expect, test } from '@playwright/test'
@@ -89,6 +90,7 @@ test.beforeEach(async () => {
       sql === merchantConfigurationMigration ||
       sql === activeReceivingAccountMigration ||
       sql === depositMigration ||
+      sql === merchantOnboardingMigration ||
       sql === currencyReceivingAccountMigration ||
       sql === demoMigration
     ) {
