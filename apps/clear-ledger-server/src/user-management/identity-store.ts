@@ -146,6 +146,7 @@ export async function issueChallenge(
     user?: User
     session?: Session
     operation?: string
+    authVersion?: number
     id: string
   },
 ) {
@@ -158,7 +159,7 @@ export async function issueChallenge(
       args.id,
       args.kind,
       args.user?.id,
-      args.user?.auth_version ?? 0,
+      args.user?.auth_version ?? args.authVersion ?? 0,
       args.secret,
       args.session?.session_digest,
       args.operation,

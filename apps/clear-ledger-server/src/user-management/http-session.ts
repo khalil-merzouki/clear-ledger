@@ -17,6 +17,10 @@ export function sessionToken(request: IdentityRequest, demo = false) {
     demo || request.headers['x-clearledger-demo-session'] === 'true'
       ? demoSessionCookie
       : sessionCookie
+  return readCookie(request, name)
+}
+
+export function readCookie(request: IdentityRequest, name: string) {
   return request.headers.cookie
     ?.split(';')
     .map((entry) => entry.trim())

@@ -2,9 +2,11 @@ import { depositMigration } from '../deposit/migration'
 import { Pool, type QueryResultRow } from 'pg'
 import {
   activeReceivingAccountMigration,
+  currencyReceivingAccountMigration,
   merchantConfigurationMigration,
 } from '../merchant-configuration/migration'
 import { userManagementMigration } from './migrations/0001-user-management'
+import { merchantOnboardingMigration } from './migrations/0007-merchant-onboarding'
 import { demoMigration } from '../demo/migration'
 
 export interface IdentityQuery {
@@ -32,6 +34,8 @@ const migrations = [
   ],
   ['0004-deposit-management', depositMigration],
   ['0005-demo-workspaces', demoMigration],
+  ['0006-currency-receiving-accounts', currencyReceivingAccountMigration],
+  ['0007-merchant-onboarding', merchantOnboardingMigration],
 ] as const
 
 export const openIdentityDatabase = () =>

@@ -27,10 +27,10 @@ export const columns: ColumnDef<Deposit>[] = [
     accessorKey: 'id',
     header: 'Deposit ID',
     cell: ({ row, table }) => (
-      <>
+      <span className="full-reference-tooltip" data-tooltip={row.original.id}>
         <button
           className="deposit-id"
-          title={row.original.id}
+          aria-label={`Open deposit ${row.original.id}`}
           onClick={(event) => {
             event.stopPropagation()
             table.options.meta?.open(row.original)
@@ -40,7 +40,7 @@ export const columns: ColumnDef<Deposit>[] = [
             ? `${row.original.id.slice(0, 12)}...`
             : row.original.id}
         </button>
-      </>
+      </span>
     ),
   },
   {
@@ -76,10 +76,16 @@ export const columns: ColumnDef<Deposit>[] = [
     header: 'Customer reference',
     cell: ({ row }) => (
       <div className="customer-cell">
-        <span title={row.original.customerReference}>
-          {row.original.customerReference.length > 12
-            ? `${row.original.customerReference.slice(0, 12)}...`
-            : row.original.customerReference}
+        <span
+          className="full-reference-tooltip"
+          data-tooltip={row.original.customerReference}
+        >
+          <span aria-hidden="true">
+            {row.original.customerReference.length > 12
+              ? `${row.original.customerReference.slice(0, 12)}...`
+              : row.original.customerReference}
+          </span>
+          <span className="sr-only">{row.original.customerReference}</span>
         </span>
       </div>
     ),

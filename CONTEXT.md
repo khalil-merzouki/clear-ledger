@@ -20,7 +20,7 @@ The newest event in a deposit's activity history, whether caused by a merchant u
 The actor recorded for the newest deposit event, shown as a person's name or email, Merchant API, proof assessment bot, or System.
 
 **Customer trust level**  
-The merchant's assessment of a customer, supplied for a specific deposit. ClearLedger uses the supplied value for routing and proof policy and records it with the deposit.
+The merchant's assessment of a customer, supplied for a specific deposit and recorded for proof policy.
 
 **Payment proof**  
 Customer-submitted evidence about a transfer, such as a receipt. _Avoid_ bank receipt.
@@ -38,16 +38,16 @@ The process of matching a bank receipt to a deposit using its reference, receivi
 A recovery case for a pre-confirmed deposit still unreconciled after the claim window. The deposit has the `to-claim` status.
 
 **Receiving account**  
-The merchant bank account selected for a deposit's payment instructions. _Avoid_ user account.
+The merchant bank account designated to receive deposits in a particular currency. A merchant can have one current receiving account per currency. _Avoid_ user account.
 
-**Currency default**  
-The receiving account selected when no active routing rule matches that currency. The first receiving account registered for a currency becomes its default.
+**Deposit currency**\
+The currency in which a customer is asked to pay the deposit's expected amount.
 
-**Enabled currency**  
-A currency the merchant has explicitly opened to new deposits. It has an active currency default.
+**Receiving account currency**\
+The currency associated with a receiving account. It can differ from the deposit currency when the EUR fallback account is used.
 
-**Routing rule**  
-A merchant instruction to select a receiving account for one currency when its amount or trust conditions match. Rules with both conditions require both to match. Inactive rules stay available for reactivation.
+**EUR fallback account**\
+The merchant's current EUR receiving account, used for supported deposit currencies with no current receiving account of their own.
 
 **Merchant**  
 A business that uses ClearLedger to manage its own deposits, team, and receiving accounts. Its records and permissions form one tenant boundary.

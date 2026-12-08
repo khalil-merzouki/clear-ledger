@@ -38,6 +38,9 @@ test('requires sign-in, checks the email code, and signs out', async ({
   })
   await page.goto('/deposits')
   await expect(page).toHaveURL(/\/login$/)
+  await expect(
+    page.getByRole('link', { name: 'Create a new account' }),
+  ).toHaveAttribute('href', '/signup')
   await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
   await expect(page.getByRole('alert')).toHaveText(
     'Enter your work email before using a passkey.',
@@ -236,3 +239,136 @@ async function completeStep(page: import('@playwright/test').Page) {
   await dialog.getByRole('button', { name: 'Verify and continue' }).click()
   await expect(dialog).toBeHidden()
 }
+
+test('registers a merchant with sample accounts and opens Team Access', async ({
+  page,
+}) => {
+  await mockSession(page, null)
+  let signupRequests = 0
+  let resendRequests = 0
+  await page.route('**/api/auth/signup', (route) => {
+    signupRequests++
+    expect(route.request().postDataJSON()).toEqual({
+      email: admin.email,
+      password,
+    })
+    return route.fulfill({ json: { accepted: true } })
+  })
+  await page.route('**/api/auth/signup/resend', (route) => {
+    resendRequests++
+    expect(route.request().postDataJSON()).toEqual({ email: admin.email })
+    return route.fulfill({ json: { accepted: true } })
+  })
+  await page.route('**/api/auth/signup/confirm', (route) => {
+    const body = route.request().postDataJSON()
+    expect(body.token).toBe(token)
+    return route.fulfill({
+      json: { passwordRequired: body.password !== password },
+    })
+  })
+  await page.route('**/api/auth/signup/setup', async (route) => {
+    if (route.request().method() === 'GET')
+      return route.fulfill({ json: { email: admin.email } })
+    expect(route.request().postDataJSON()).toEqual({
+      name: 'Fictional Merchant',
+      businessRegistrationNumber: 'SIM-100',
+      accounts: [
+        {
+          currency: 'EUR',
+          iban: 'NL87CLDG0000000001',
+          bic: 'CLDGNL00',
+          label: null,
+        },
+        {
+          currency: 'GBP',
+          iban: 'NL06CLDG0000000004',
+          bic: 'CLDGNL00',
+          label: null,
+        },
+      ],
+    })
+    await mockSession(page, {
+      ...admin,
+      merchant: { ...admin.merchant, name: 'Fictional Merchant' },
+    })
+    return route.fulfill({ json: { authenticated: true } })
+  })
+  await page.route('**/api/users', (route) => route.fulfill({ json: [] }))
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Create a new account' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Create a new account' }),
+  ).toBeVisible()
+  const resend = page.getByRole('button', { name: /resend.*confirmation/i })
+  await expect(resend).toHaveCount(0)
+  await page.getByLabel('Email address').fill(admin.email)
+  const passwordInput = page.getByLabel('Password', { exact: true })
+  const confirmationInput = page.getByLabel('Confirm password', { exact: true })
+  await passwordInput.fill(password)
+  await confirmationInput.fill('a different demo password')
+  await expect(passwordInput).toHaveAttribute('type', 'password')
+  await expect(confirmationInput).toHaveAttribute('type', 'password')
+  await page.getByRole('button', { name: 'Show password', exact: true }).click()
+  await expect(passwordInput).toHaveAttribute('type', 'text')
+  await expect(confirmationInput).toHaveAttribute('type', 'password')
+  await page.getByRole('button', { name: 'Hide password', exact: true }).click()
+  await expect(passwordInput).toHaveAttribute('type', 'password')
+  await page.getByRole('button', { name: 'Show password confirmation' }).click()
+  await expect(confirmationInput).toHaveAttribute('type', 'text')
+  await page.getByRole('button', { name: 'Hide password confirmation' }).click()
+  await expect(confirmationInput).toHaveAttribute('type', 'password')
+  await page.getByRole('button', { name: 'Sign up' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Passwords must match.')
+  await expect(resend).toHaveCount(0)
+  expect(signupRequests).toBe(0)
+  await confirmationInput.fill(password)
+  await page.getByRole('button', { name: 'Sign up' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Check your email' }),
+  ).toBeVisible()
+  expect(signupRequests).toBe(1)
+  await expect(page.getByLabel('Email address')).toHaveAttribute('readonly', '')
+  await resend.click()
+  await expect.poll(() => resendRequests).toBe(1)
+  await page.goto('/confirm-signup#token=' + token)
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Confirm email' }).click()
+  await expect(
+    page.getByText('Use fictional business and bank details', { exact: false }),
+  ).toBeVisible()
+  await page.getByLabel('Merchant display name').fill('Fictional Merchant')
+  await page.getByLabel('Business registration number').fill('SIM-100')
+  await page.getByRole('button', { name: 'Use sample EUR account' }).click()
+  await page.getByLabel('Add GBP receiving account').check()
+  await page.getByRole('button', { name: 'Use sample GBP account' }).click()
+  await page.getByRole('button', { name: 'Create workspace' }).click()
+  await expect(page).toHaveURL(/\/deposits$/)
+  await expect(page.getByRole('button', { name: 'Skip for now' })).toBeVisible()
+  await page.getByRole('link', { name: 'Invite teammates' }).click()
+  await expect(page).toHaveURL(/\/team-access$/)
+})
+
+test('returns a verified signup to merchant setup after email-code sign-in', async ({
+  page,
+}) => {
+  await mockSession(page, null)
+  await page.route('**/api/auth/password/start', (route) =>
+    route.fulfill({ json: challenge }),
+  )
+  await page.route('**/api/auth/password/verify', (route) =>
+    route.fulfill({ json: { authenticated: false, setupRequired: true } }),
+  )
+  await page.route('**/api/auth/signup/setup', (route) =>
+    route.fulfill({ json: { email: admin.email } }),
+  )
+  await page.goto('/login')
+  await page.getByLabel('Work email').fill(admin.email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Continue with password' }).click()
+  await page.getByLabel('Email code').fill('123456')
+  await page.getByRole('button', { name: 'Verify and sign in' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Set up your merchant' }),
+  ).toBeVisible()
+  await expect(page.getByLabel('Merchant display name')).toBeVisible()
+})

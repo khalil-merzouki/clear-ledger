@@ -38,7 +38,7 @@ ClearLedger models these steps explicitly so that a submitted screenshot is evid
 ### Merchant deposit API
 
 - Create deposits with an amount, supported currency, merchant order reference, customer reference, and optional trust value.
-- Route a new deposit through the merchant's active prioritized rules or currency default.
+- Select a receiving account by deposit currency and use the merchant’s EUR account as the fallback.
 - Return immutable bank-transfer instructions and a generated transfer reference.
 - Make creation idempotent using a merchant-scoped idempotency key.
 - Upload a PDF, JPEG, or PNG payment proof for asynchronous scanning and assessment.
@@ -58,7 +58,7 @@ ClearLedger models these steps explicitly so that a submitted screenshot is evid
 - Invite users and manage agent, supervisor, and admin roles within one merchant.
 - Sign in using password and emailed one-time code, or use a registered passkey.
 - Require fresh operation-specific verification for sensitive changes.
-- Configure EUR, USD, CHF, and GBP independently, with receiving accounts, defaults, and conditional routing rules.
+- Manage one current receiving account per currency for EUR, USD, CHF, and GBP.
 - Create, rotate, revoke, and scope merchant API keys from the admin interface.
 
 ## Architecture
@@ -122,7 +122,7 @@ An exact eligible receipt, configured fee match, or configured FX match can conf
 
 ### Authentication and authorization
 
-Browser operators use opaque server-side sessions in an HTTP cookie. Merchant integrations use scoped API keys whose digests are stored in PostgreSQL. Authorization is enforced by the API for each merchant and role. Sensitive user, account, routing, and deposit operations use fresh verification grants scoped to the operation.
+Browser operators use opaque server-side sessions in an HTTP cookie. Merchant integrations use scoped API keys whose digests are stored in PostgreSQL. Authorization is enforced by the API for each merchant and role. Sensitive user, account, and deposit operations use fresh verification grants scoped to the operation.
 
 ## Technology stack
 
@@ -220,13 +220,13 @@ Host-run API development requires a PostgreSQL database through `DATABASE_URL` a
 
 ## Work with the merchant API
 
-1. Sign in as a merchant admin and add a receiving account in **Merchant settings**.
-2. Enable that currency and configure a default account or routing rules.
+1. Sign in as a merchant admin and add an EUR receiving account in **Merchant settings**.
+2. Add receiving accounts for any other supported currencies that need their own destination.
 3. Create a scoped API key from the merchant integration settings. The secret is shown once. Store it in a server-side secret manager or local shell environment, never in browser code.
 4. Create a deposit with a unique order reference and idempotency key.
 5. Inspect the generated transfer instructions in the response and in the **Deposits** workspace.
 
-Example request, assuming EUR is enabled and the shell has `MERCHANT_API_KEY` set:
+Example request, assuming an EUR receiving account is set up and the shell has `MERCHANT_API_KEY` set:
 
 ```sh
 curl --fail-with-body http://localhost:8080/api/merchant/v1/deposits \

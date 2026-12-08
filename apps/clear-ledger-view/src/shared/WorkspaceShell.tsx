@@ -8,12 +8,15 @@ import {
   Inbox,
   Landmark,
   Menu,
-  Route as RouteIcon,
   Users,
 } from 'lucide-react'
 import { useState } from 'react'
 import { message, type Session } from '../modules/user-management/api'
-import { roleLabels, useSession } from '../modules/user-management/session'
+import {
+  onboardingInviteKey,
+  roleLabels,
+  useSession,
+} from '../modules/user-management/session'
 import { DemoToolbar } from './DemoToolbar'
 
 const navSections = [
@@ -33,7 +36,6 @@ const navSections = [
         label: 'Merchant settings',
         icon: Building2,
       },
-      { path: '/routing-rules', label: 'Routing rules', icon: RouteIcon },
       { path: '/team-access', label: 'Team access', icon: Users },
     ],
   },
@@ -52,6 +54,17 @@ export function WorkspaceShell({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [mobile, setMobile] = useState(false)
+  const inviteKey = onboardingInviteKey(user.merchant.id)
+  const [dismissedInvite, setDismissedInvite] = useState('')
+  const offerInvite =
+    user.role === 'admin' &&
+    !user.isDemo &&
+    dismissedInvite !== inviteKey &&
+    sessionStorage.getItem(inviteKey) === 'true'
+  function dismissInvite() {
+    sessionStorage.removeItem(inviteKey)
+    setDismissedInvite(inviteKey)
+  }
   const currentSection = navSections.find((section) =>
     section.items.some((item) => item.path === pathname),
   )
@@ -95,9 +108,7 @@ export function WorkspaceShell({
             <div className="nav-section" key={section.label}>
               <p>{section.label}</p>
               {section.items.map(({ path, label, icon: Icon }) =>
-                (path === '/team-access' ||
-                  path === '/routing-rules' ||
-                  path === '/merchant-settings') &&
+                (path === '/team-access' || path === '/merchant-settings') &&
                 (user.role !== 'admin' || user.isDemo) ? (
                   <div
                     className="nav-disabled"
@@ -204,6 +215,27 @@ export function WorkspaceShell({
           </div>
         </header>
         <main className="content">
+          {offerInvite && pathname === '/deposits' && (
+            <section className="onboarding-invite" aria-label="Workspace setup">
+              <strong>Your merchant workspace is ready</strong>
+              <div>
+                <Link
+                  className="button primary"
+                  to="/team-access"
+                  onClick={dismissInvite}
+                >
+                  Invite teammates
+                </Link>
+                <button
+                  className="button"
+                  type="button"
+                  onClick={dismissInvite}
+                >
+                  Skip for now
+                </button>
+              </div>
+            </section>
+          )}
           <Outlet />
         </main>
       </div>

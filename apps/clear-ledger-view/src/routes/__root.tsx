@@ -16,6 +16,10 @@ const publicPaths = new Set([
   '/',
   '/demo',
   '/login',
+  '/signup',
+  '/confirm-signup',
+  '/merchant-setup',
+  '/recover-signup',
   '/activate',
   '/forgot-password',
   '/reset-password',
@@ -64,12 +68,7 @@ function Root() {
     )
   if (
     user.isDemo &&
-    [
-      '/merchant-settings',
-      '/routing-rules',
-      '/team-access',
-      '/security',
-    ].includes(pathname)
+    ['/merchant-settings', '/team-access', '/security'].includes(pathname)
   )
     return <Navigate to="/deposits" replace />
   return <TenantWorkspace pathname={pathname} user={user} />

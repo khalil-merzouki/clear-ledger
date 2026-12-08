@@ -1,42 +1,31 @@
 # Merchant Configuration
 
-The [Notion requirements](https://app.notion.com/p/4212db5d727481dea4d1d39484428660) cover currencies, receiving accounts, defaults, routing rules, evaluation, and permissions. Open **Merchant settings** while signed in as a merchant administrator.
+Open **Merchant settings** as a merchant administrator. Add a receiving account in EUR before accepting deposits. You can set up accounts in any order and keep one current account per currency for EUR, USD, CHF, and GBP. A new account is available as soon as the change is verified.
 
-## Set up a currency
+New deposits use the current account in the requested currency when available and the EUR account otherwise. The EUR fallback preserves the requested amount and currency. Deposit details and the merchant API show the receiving account currency separately. Converted receipts follow the existing FX reconciliation policy. [Notion requirements](https://app.notion.com/p/4212db5d727481dea4d1d39484428660)
 
-1. Select USD, EUR, CHF, or GBP. Each starts disabled.
-2. Add an active receiving account with an IBAN and BIC/SWIFT. An optional display label helps identify the account in the workspace. The first receiving account becomes the currency default.
-3. Enable the currency. Open **Routing rules** to set priority before or after enabling the currency. Each new rule starts inactive at the bottom of that currency's list.
-4. On **Routing rules**, use **Test routing** to enter a sample amount and optional trust level. The result identifies the first matching active rule or the currency default.
+## Manage accounts
 
-IBANs are validated against country format and checksum. BIC/SWIFT validation checks structure. The receiving account currency, IBAN, and BIC/SWIFT are fixed after registration. To replace bank details, add the new account, change the default if needed, and deactivate rules pointing to the old account before deactivating it.
+Enter a valid IBAN and BIC/SWIFT. An optional display label helps identify the account. The IBAN, BIC/SWIFT, and currency are fixed on each account record. Use **Replace account** to enter a new destination or **Use this account** to select a previously registered destination. The current account retires as part of the same operation. Retiring a non-EUR account sends future deposits for that currency to the EUR fallback. The EUR account can only be retired through replacement.
 
-Currency, account, default, and rule changes each require fresh verification by email code or passkey. An enabled currency must retain an active default. If you disable the currency and then deactivate its default, choose an active default before re-enabling it. You can deactivate and reactivate rules. A rule's currency and target account are fixed, while its amount bounds, trust condition, and priority can change.
+Each account mutation requires fresh verification by email code or passkey. Existing deposits and idempotent replays retain the original payment instructions. A new replacement deposit uses the current accounts.
 
 ## API
 
-All paths start with `/api/merchant-configuration`. Reads and writes require an admin session for the merchant. Mutations and routing tests also require the configured request origin.
+All paths start with `/api/merchant-configuration`. Reads and writes require an admin session for the merchant. Mutations also require the configured request origin.
 
-| Method | Path                                 | Change kind                                                      |
-| ------ | ------------------------------------ | ---------------------------------------------------------------- |
-| GET    | `/`                                  | List all four currencies, their accounts, defaults, and rules    |
-| PATCH  | `/currencies/:currency`              | `currency-status`                                                |
-| PUT    | `/currencies/:currency/default`      | `set-default`                                                    |
-| POST   | `/currencies/:currency/accounts`     | `add-account`                                                    |
-| PATCH  | `/currencies/:currency/accounts/:id` | `relabel-account` or `account-status`                            |
-| POST   | `/currencies/:currency/rules`        | `add-rule`                                                       |
-| PATCH  | `/currencies/:currency/rules/:id`    | `edit-rule` or `rule-status`                                     |
-| PUT    | `/currencies/:currency/rule-order`   | `rule-order`                                                     |
-| POST   | `/routing-test`                      | Evaluate the supplied `currency`, `amount`, and optional `trust` |
+| Method | Path                                 | Change kind                                                              |
+| ------ | ------------------------------------ | ------------------------------------------------------------------------ |
+| GET    | `/`                                  | List all four currencies, revisions, and current or retired accounts     |
+| POST   | `/currencies/:currency/accounts`     | `add-account`                                                            |
+| PATCH  | `/currencies/:currency/accounts/:id` | `relabel-account`, `replace-account`, `retire-account`, `select-account` |
 
-To write, first send `{ operation: { kind: 'merchant-configuration', change }, method }` to `/api/auth/step-up/start` and complete verification. Then send `{ change, grant }` to the endpoint. The `change` object includes its `kind`, `currency`, and current `revision`, plus its operation fields. A stale revision is rejected. Reload settings before reviewing a replacement change.
+To write, first send `{ operation: { kind: 'merchant-configuration', change }, method }` to `/api/auth/step-up/start` and complete verification. Then send `{ change, grant }` to the endpoint. Include the operation's `kind`, `currency`, and current `revision` in the change. Reload settings if the server rejects a stale revision.
 
-- Send `enabled` for a currency status change and `accountId` for a default change.
-- Add an account with `iban`, `bic`, and a `label` string or `null`. Edit its label with `accountId` and `label`, or change its status with `accountId` and `active`.
-- Add a rule with `accountId` and `conditions`. Edit one with `ruleId` and `conditions`, or change its status with `ruleId` and `active`. Conditions require at least one of `minAmount`, `maxAmount`, or `trust`. Supply `null` for unused fields.
-- Send the full ordered `ruleIds` list to save priority. The lowest priority number is evaluated first.
-- Use decimal strings such as `"125.00"` for amounts. Bounds are inclusive. A rule with both amount and trust conditions requires both to match. Trust accepts `low`, `medium`, `high`, or `vip`. Missing or unsupported trust in a routing test skips trust-dependent rules.
+- Add or replace with `iban`, `bic`, and a `label` string or `null`.
+- Include `accountId` for operations on an existing account. Relabeling also requires `label`.
+- Account responses use `active` to indicate the current account. A successful write returns the updated currency configuration and records the actor, action, account, and revision together.
 
-Routing reads one PostgreSQL snapshot. A successful write returns the updated currency configuration and records the actor, action, affected entity where applicable, and new revision in the same transaction. Account details are only returned to authorized admins.
+## Upgrading existing installations
 
-The routing test leaves deposits untouched. The [deposit creation transaction](deposit-management.md) uses the same evaluator and saves the original payment instructions.
+The database migration carries forward each previously enabled currency's active default and retains the other accounts in history. If a merchant has no qualifying EUR account, an admin must add or explicitly select one before the merchant can create new deposits.

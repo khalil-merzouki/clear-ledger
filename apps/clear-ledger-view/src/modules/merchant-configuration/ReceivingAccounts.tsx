@@ -8,7 +8,7 @@ import {
   type ProposeChange,
 } from './api'
 
-export function accountName(account: Account) {
+function accountName(account: Account) {
   return account.label ?? `Account ending ${account.iban.slice(-4)}`
 }
 
@@ -22,7 +22,8 @@ export function ReceivingAccounts({
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState('')
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({})
-  const { accounts, rules, defaultAccountId, enabled } = configuration
+  const { accounts, currency } = configuration
+  const current = accounts.find((account) => account.active)
 
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -30,11 +31,15 @@ export function ReceivingAccounts({
       Object.fromEntries(new FormData(event.currentTarget)),
     )
     setErrors(result.success ? {} : z.flattenError(result.error).fieldErrors)
-    if (result.success)
-      propose(`Add receiving account ending ${result.data.iban.slice(-4)}`, {
-        kind: 'add-account',
+    if (!result.success) return
+    const name = `receiving account ending ${result.data.iban.slice(-4)}`
+    if (current)
+      propose(`Replace ${accountName(current)} with ${name}`, {
+        kind: 'replace-account',
+        accountId: current.id,
         ...result.data,
       })
+    else propose(`Add ${name}`, { kind: 'add-account', ...result.data })
   }
 
   function relabel(event: FormEvent<HTMLFormElement>, account: Account) {
@@ -66,7 +71,7 @@ export function ReceivingAccounts({
             setErrors({})
           }}
         >
-          {adding ? 'Cancel new account' : 'Add account'}
+          {adding ? 'Cancel' : current ? 'Replace account' : 'Add account'}
         </button>
       </div>
       {adding && (
@@ -74,7 +79,9 @@ export function ReceivingAccounts({
           className="configuration-form identity-form"
           noValidate
           onSubmit={add}
-          aria-label="New receiving account"
+          aria-label={
+            current ? 'Replace receiving account' : 'New receiving account'
+          }
         >
           <label>
             IBAN
@@ -121,32 +128,23 @@ export function ReceivingAccounts({
               </span>
             )}
           </label>
-          <button className="button primary">Review new account</button>
+          <button className="button primary">
+            {current ? 'Review replacement' : 'Review new account'}
+          </button>
         </form>
       )}
       {accounts.length ? (
         <ul className="configuration-list">
           {accounts.map((account) => {
             const name = accountName(account)
-            const isDefault = defaultAccountId === account.id
-            const blockedReason = rules.some(
-              (rule) => rule.active && rule.accountId === account.id,
-            )
-              ? 'Deactivate the routing rules targeting this account first.'
-              : isDefault && enabled
-                ? 'Choose another default or disable this currency first.'
-                : ''
             return (
               <li key={account.id}>
                 <div className="configuration-item">
                   <div>
                     <strong>{name}</strong>
                     <span className="configuration-tag">
-                      {account.active ? 'Active' : 'Inactive'}
+                      {account.active ? 'Current' : 'Retired'}
                     </span>
-                    {isDefault && (
-                      <span className="configuration-tag default">Default</span>
-                    )}
                     <details className="configuration-bank">
                       <summary>Bank details · {account.iban.slice(-4)}</summary>
                       <dl>
@@ -168,42 +166,36 @@ export function ReceivingAccounts({
                     >
                       Edit label
                     </button>
-                    {!isDefault && account.active && (
+                    {!account.active && (
                       <button
                         className="button"
                         onClick={() =>
-                          propose(`Make ${name} the default`, {
-                            kind: 'set-default',
+                          propose(
+                            current
+                              ? `Replace ${accountName(current)} with ${name}`
+                              : `Use ${name}`,
+                            { kind: 'select-account', accountId: account.id },
+                          )
+                        }
+                      >
+                        Use this account
+                      </button>
+                    )}
+                    {account.active && currency !== 'EUR' && (
+                      <button
+                        className="button"
+                        onClick={() =>
+                          propose(`Retire ${name}`, {
+                            kind: 'retire-account',
                             accountId: account.id,
                           })
                         }
                       >
-                        Set as default
+                        Retire account
                       </button>
                     )}
-                    <button
-                      className="button"
-                      disabled={account.active && Boolean(blockedReason)}
-                      onClick={() =>
-                        propose(
-                          `${account.active ? 'Deactivate' : 'Reactivate'} ${name}`,
-                          {
-                            kind: 'account-status',
-                            accountId: account.id,
-                            active: !account.active,
-                          },
-                        )
-                      }
-                    >
-                      {account.active
-                        ? 'Deactivate account'
-                        : 'Reactivate account'}
-                    </button>
                   </div>
                 </div>
-                {account.active && blockedReason && (
-                  <p className="configuration-hint">{blockedReason}</p>
-                )}
                 {editing === account.id && (
                   <form
                     className="configuration-form identity-form"
@@ -235,7 +227,7 @@ export function ReceivingAccounts({
         </ul>
       ) : (
         <p className="configuration-hint">
-          Add a receiving account to set this currency’s first default.
+          No receiving account has been added for {currency}.
         </p>
       )}
     </section>

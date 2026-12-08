@@ -37,6 +37,33 @@ export class IdentityMail {
     )
   }
 
+  async onboarding(
+    kind: 'confirm' | 'recover' | 'existing',
+    email: string,
+    linkToken?: string,
+  ) {
+    if (kind === 'existing') {
+      return this.send(
+        email,
+        'ClearLedger signup request',
+        'This email is already associated with ClearLedger. Sign in, request a password reset, or use your team invitation.\n\n' +
+          new URL('/login', this.config.origin).href,
+      )
+    }
+    const url = new URL(
+      kind === 'confirm' ? '/confirm-signup' : '/recover-signup',
+      this.config.origin,
+    )
+    url.hash = new URLSearchParams({ token: linkToken ?? '' }).toString()
+    return this.send(
+      email,
+      kind === 'confirm'
+        ? 'Confirm your ClearLedger email'
+        : 'Recover your ClearLedger signup',
+      'Open this single-use link within one hour:\n\n' + url.href,
+    )
+  }
+
   async code(kind: 'login' | 'step', email: string, code: string) {
     return this.send(
       email,

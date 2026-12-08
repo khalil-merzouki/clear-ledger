@@ -17,7 +17,7 @@ Use a server-held API key as `Authorization: Bearer <merchant-key>`. An admin cr
 | GET    | `/deposits/:id/proofs/:proofId` | `deposit:read`                                   |
 | POST   | `/simulation/receipts`          | `simulation:receipt` in a simulation environment |
 
-Before creating a deposit, configure an active default and enable the merchant currency. The example assumes EUR is enabled and `MERCHANT_API_KEY` is set in your shell.
+Before creating a deposit, configure a current EUR receiving account. The example assumes `MERCHANT_API_KEY` is set in your shell.
 
 ```sh
 curl --fail-with-body http://localhost:8080/api/merchant/v1/deposits \
@@ -28,7 +28,7 @@ curl --fail-with-body http://localhost:8080/api/merchant/v1/deposits \
 ```
 
 - Creation returns HTTP 201 with deposit ID, state, amount, and the original IBAN, BIC, and transfer reference. Replaying an equivalent request with the same key returns HTTP 200 for the same deposit with its current state and original instructions. A reused key with different data or a duplicate initial order reference returns HTTP 409.
-- Amounts are positive decimal strings with at most ten whole digits and two fractional digits. An enabled currency must have an eligible receiving account. Missing or unsupported trust skips trust-dependent routing rules.
+- Amounts are positive decimal strings with at most ten whole digits and two fractional digits. EUR, USD, CHF, and GBP are supported. The deposit uses its matching current account when available and the EUR account otherwise. The response preserves the requested payment amount and currency and reports the receiving account currency in `instructions.accountCurrency`. Customer trust applies to proof policy.
 - A replacement requires the failed deposit's ID in `replacesDepositId`, the same order and customer references, and a new idempotency key. Each failed deposit can have one direct replacement.
 - List filters include `customerReference`, `orderReference`, `reference`, `status`, `currency`, `from`, `through`, `minAmount`, and `maxAmount`. Date bounds use UTC. Pagination uses `page` and `limit` with a maximum of 100 items per request.
 - Send proof as a raw body with `Content-Type: application/pdf`, `image/jpeg`, or `image/png`. A proof submission returns HTTP 202 and a proof ID. Poll the proof endpoint for scan and assessment status. Identical files return the existing proof, and a created deposit can have up to three distinct accepted proofs.

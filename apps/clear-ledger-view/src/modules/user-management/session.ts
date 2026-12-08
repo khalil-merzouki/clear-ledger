@@ -44,3 +44,6 @@ export const roleLabels = {
   supervisor: 'Supervisor',
   admin: 'Admin',
 } as const
+
+export const onboardingInviteKey = (merchantId: string) =>
+  'clearledger_invite_team_' + merchantId

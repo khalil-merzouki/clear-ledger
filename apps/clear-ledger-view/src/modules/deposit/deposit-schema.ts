@@ -31,6 +31,7 @@ const depositSchema = z.object({
   lastUpdatedBy: z.string().optional(),
   instructions: z.object({
     receivingAccountId: z.uuid(),
+    accountCurrency: currency,
     iban: z.string(),
     bic: z.string(),
     label: z.string().nullable(),

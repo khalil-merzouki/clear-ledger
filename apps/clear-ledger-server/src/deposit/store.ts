@@ -17,6 +17,7 @@ export interface DepositRow {
   trust: string | null
   amount_minor: string
   currency: ReceiptInput['currency']
+  account_currency: ReceiptInput['currency']
   receiving_account_id: string
   iban: string
   bic: string
@@ -77,6 +78,7 @@ export function publicDeposit(row: DepositRow) {
     confirmationKind: row.confirmation_kind,
     instructions: {
       receivingAccountId: row.receiving_account_id,
+      accountCurrency: row.account_currency,
       iban: row.iban,
       bic: row.bic,
       label: row.account_label,
