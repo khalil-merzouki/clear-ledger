@@ -2,6 +2,7 @@ import { depositSensitive } from '../deposit/schemas'
 import { BadRequestException } from '@nestjs/common'
 import { z } from 'zod'
 import { configurationChangeSchema } from '../merchant-configuration/schemas'
+import { bankOperation } from '../open-banking/provider'
 
 export const roleSchema = z.enum(['agent', 'supervisor', 'admin'])
 export type Role = z.infer<typeof roleSchema>
@@ -67,6 +68,7 @@ export const attestation = z.object({
   }),
 })
 export const operationSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('open-banking'), change: bankOperation }),
   z.strictObject({
     kind: z.literal('deposit-sensitive'),
     change: depositSensitive,

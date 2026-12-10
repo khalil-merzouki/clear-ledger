@@ -33,6 +33,11 @@ import { ConfigurationService } from './merchant-configuration/configuration.ser
 import { redisConnection } from './config'
 import { DemoController } from './demo/demo.controller'
 import { DemoService } from './demo/demo.service'
+import { BankConnections } from './open-banking/connections'
+import { OpenBankingController } from './open-banking/controller'
+import { createBankProvider } from './open-banking/plaid'
+import { BANK_PROVIDER } from './open-banking/provider'
+import { SandboxDemo, SandboxDemoController } from './open-banking/sandbox-demo'
 
 const POSTGRES = Symbol('PostgreSQL')
 const CACHE = Symbol('Redis')
@@ -132,6 +137,8 @@ export class HealthController {
     DepositOperationsController,
     MerchantDepositController,
     DemoController,
+    OpenBankingController,
+    SandboxDemoController,
   ],
   providers: [
     Dependencies,
@@ -148,6 +155,9 @@ export class HealthController {
       useFactory: (pool: IdentityDatabase) => new IdentityService(pool),
     },
     DemoService,
+    BankConnections,
+    SandboxDemo,
+    { provide: BANK_PROVIDER, useFactory: createBankProvider },
     { provide: POSTGRES, useFactory: createPostgres },
     { provide: CACHE, useFactory: createCache },
   ],

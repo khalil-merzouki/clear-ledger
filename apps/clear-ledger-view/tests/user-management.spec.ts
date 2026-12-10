@@ -16,9 +16,18 @@ test('requires sign-in, checks the email code, and signs out', async ({
   page,
 }) => {
   await mockSession(page, null)
-  await page.route('**/api/auth/password/start', (route) =>
-    route.fulfill({ json: challenge }),
-  )
+  await page.route('**/api/auth/password/start', (route) => {
+    const credentials = route.request().postDataJSON()
+    if (
+      credentials.email === demoSession.email &&
+      credentials.password === password
+    )
+      return route.fulfill({ json: challenge })
+    return route.fulfill({
+      status: 401,
+      json: { message: 'Incorrect email or password.' },
+    })
+  })
   await page.route('**/api/auth/password/resend', (route) =>
     route.fulfill({ json: { accepted: true } }),
   )
@@ -45,6 +54,20 @@ test('requires sign-in, checks the email code, and signs out', async ({
   await expect(page.getByRole('alert')).toHaveText(
     'Enter your work email before using a passkey.',
   )
+  for (const credentials of [
+    { email: 'unknown@northstar.example', password },
+    { email: demoSession.email, password: 'wrong password' },
+  ]) {
+    await page.getByLabel('Work email').fill(credentials.email)
+    await page
+      .getByLabel('Password', { exact: true })
+      .fill(credentials.password)
+    await page.getByRole('button', { name: 'Continue with password' }).click()
+    await expect(page.getByRole('alert')).toHaveText(
+      'Incorrect email or password.',
+    )
+    await expect(page.getByLabel('Email code')).toHaveCount(0)
+  }
   await page.getByLabel('Work email').fill(demoSession.email)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Continue with password' }).click()

@@ -17,13 +17,17 @@ export default tseslint.config(
   js.configs.recommended,
   tseslint.configs.recommended,
   {
-    files: ['apps/clear-ledger-view/src/**/*.{ts,tsx}'],
+    files: ['apps/clear-ledger-{view,demo}/src/**/*.{ts,tsx}'],
     languageOptions: { globals: globals.browser },
     plugins: { 'react-hooks': hooks },
     rules: hooks.configs.recommended.rules,
   },
   {
-    files: ['apps/clear-ledger-server/**/*.ts'],
+    files: [
+      'apps/clear-ledger-server/**/*.ts',
+      'apps/clear-ledger-demo/server/**/*.ts',
+      'apps/clear-ledger-demo/*.config.ts',
+    ],
     languageOptions: { globals: globals.node },
   },
 )

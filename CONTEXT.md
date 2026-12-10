@@ -40,6 +40,9 @@ A recovery case for a pre-confirmed deposit still unreconciled after the claim w
 **Receiving account**  
 The merchant bank account designated to receive deposits in a particular currency. A merchant can have one current receiving account per currency. _Avoid_ user account.
 
+**Plaid Sandbox account**\
+A synthetic bank account held in a Plaid Sandbox Item. It can represent a ClearLedger receiving account for reconciliation tests when the two accounts have matching identities.
+
 **Deposit currency**\
 The currency in which a customer is asked to pay the deposit's expected amount.
 

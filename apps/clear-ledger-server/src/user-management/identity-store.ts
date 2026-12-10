@@ -57,8 +57,8 @@ export const publicSession = (user: Session) => ({
   isDemo: user.is_demo,
   demoExpiresAt: user.demo_expires_at?.toISOString() ?? null,
 })
-export const invalidSignIn = () =>
-  new UnauthorizedException('Sign-in could not be verified')
+export const invalidSignIn = (message = 'Sign-in could not be verified') =>
+  new UnauthorizedException(message)
 export const unavailable = () =>
   new BadRequestException('This link is invalid or expired')
 export const forbidden = () =>
@@ -212,6 +212,7 @@ export async function issueLink(
 
 export function operationKey(operation: Operation) {
   switch (operation.kind) {
+    case 'open-banking':
     case 'deposit-sensitive':
     case 'merchant-configuration':
       return `${operation.kind}:${digest(JSON.stringify(operation.change))}`

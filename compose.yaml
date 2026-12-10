@@ -60,11 +60,17 @@ services:
       APP_ORIGIN: http://localhost:8080
       SMTP_URL: smtp://mailpit:1025
       DEPOSIT_SIMULATION: 'true'
+      PLAID_DEMO_BRIDGE_SECRET: ${PLAID_DEMO_BRIDGE_SECRET:-}
+      PLAID_DEMO_INSTITUTION_ID: ${PLAID_DEMO_INSTITUTION_ID:-}
       PROOF_S3_ENDPOINT: http://proof-storage:8333
       AWS_ACCESS_KEY_ID: clearledger_proofs
       AWS_SECRET_ACCESS_KEY: clearledger_proofs_local
       DATABASE_URL: postgresql://clearledger:clearledger_local@postgres:5432/clearledger
       REDIS_HOST: redis
+      PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+      PLAID_SANDBOX_SECRET: ${PLAID_SANDBOX_SECRET:-}
+      PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
+      OPEN_BANKING_ENCRYPTION_KEY: ${OPEN_BANKING_ENCRYPTION_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,6 +105,10 @@ services:
       PROOF_AI_PROVIDER: ${PROOF_AI_PROVIDER:-simulator}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_PROOF_MODEL: ${OPENAI_PROOF_MODEL:-}
+      PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+      PLAID_SANDBOX_SECRET: ${PLAID_SANDBOX_SECRET:-}
+      PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
+      OPEN_BANKING_ENCRYPTION_KEY: ${OPEN_BANKING_ENCRYPTION_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -115,6 +125,21 @@ services:
       target: view
     ports:
       - '127.0.0.1:8080:80'
+    depends_on:
+      server:
+        condition: service_healthy
+
+  demo:
+    build:
+      context: .
+      target: demo
+    environment:
+      DEMO_HOST: 0.0.0.0
+      DEMO_LEDGER_URL: http://server:3000
+      DEMO_BRIDGE_SECRET: ${DEMO_BRIDGE_SECRET:-}
+      DEMO_MERCHANTS: ${DEMO_MERCHANTS:-[]}
+    ports:
+      - '127.0.0.1:4180:4180'
     depends_on:
       server:
         condition: service_healthy

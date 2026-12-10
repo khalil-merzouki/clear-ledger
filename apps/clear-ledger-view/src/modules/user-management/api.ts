@@ -89,6 +89,13 @@ export type DepositSensitive =
     })
 
 export type Operation =
+  | {
+      kind: 'open-banking'
+      change: {
+        action: 'connect' | 'reconnect' | 'disconnect'
+        accountId: string
+      }
+    }
   | { kind: 'deposit-sensitive'; change: DepositSensitive }
   | { kind: 'demo-role'; role: Role }
   | { kind: 'merchant-configuration'; change: ConfigurationChange }

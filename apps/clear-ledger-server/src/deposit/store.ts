@@ -50,6 +50,8 @@ export interface ReceiptRow {
   allocated_id: string | null
   attempts: number
   received_at: Date
+  bank_account_id?: string | null
+  review_reason?: string | null
 }
 
 export const openStates = ['created', 'pre-confirmed', 'to-claim'] as const
@@ -104,6 +106,7 @@ export function publicReceipt(row: ReceiptRow) {
         : row.status,
     candidateId: row.candidate_id,
     allocatedDepositId: row.allocated_id,
+    ...(row.review_reason ? { reviewReason: row.review_reason } : {}),
   }
 }
 

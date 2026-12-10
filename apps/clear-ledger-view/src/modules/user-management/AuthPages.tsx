@@ -116,10 +116,7 @@ export function Login() {
       >
         {id ? (
           <>
-            <p>
-              If the sign-in details are valid, a six-digit code will arrive by
-              email.
-            </p>
+            <p>Check your work email for a six-digit code.</p>
             <label>
               Email code
               <input

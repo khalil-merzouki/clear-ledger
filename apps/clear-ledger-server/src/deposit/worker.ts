@@ -1,6 +1,8 @@
 import { Queue, Worker, type Job } from 'bullmq'
 import { z } from 'zod'
 import { redisConnection } from '../config'
+import { createBankProvider } from '../open-banking/plaid'
+import { BankSync } from '../open-banking/sync'
 import {
   migrateIdentity,
   openIdentityDatabase,
@@ -49,10 +51,19 @@ export async function handleDepositJob(
   queue: Pick<Queue, 'addBulk'>,
   proofs: Pick<ProofService, 'process'>,
   receipts: Pick<ReconciliationService, 'process' | 'claims'>,
+  banking?: BankSync,
 ) {
-  if (job.name === 'dispatch') return dispatchDepositJobs(db, queue)
+  if (job.name === 'dispatch') {
+    await Promise.all([
+      dispatchDepositJobs(db, queue),
+      banking?.dispatch(queue),
+    ])
+    return
+  }
   if (job.name === 'claims') return receipts.claims()
   const { id } = z.object({ id: z.uuid() }).parse(job.data)
+  if (job.name === 'bank-sync') return banking?.sync(id)
+  if (job.name === 'bank-remove') return banking?.remove(id)
   if (job.name === 'proof') return proofs.process(id)
   if (job.name !== 'receipt') throw new Error('Unsupported deposit job')
   try {
@@ -73,9 +84,11 @@ export async function startDepositWorker() {
   const queue = new Queue(queueName, { connection: redisConnection() })
   const proofs = new ProofService(db, createProofStorage())
   const receipts = new ReconciliationService(db)
+  const provider = createBankProvider()
+  const banking = provider ? new BankSync(db, provider) : undefined
   const worker = new Worker(
     queueName,
-    (job) => handleDepositJob(job, db, queue, proofs, receipts),
+    (job) => handleDepositJob(job, db, queue, proofs, receipts, banking),
     { connection: redisConnection(), concurrency: 4 },
   )
   worker.on('error', () => console.error('Deposit worker connection error'))

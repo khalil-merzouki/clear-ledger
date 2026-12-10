@@ -50,7 +50,7 @@ ClearLedger models these steps explicitly so that a submitted screenshot is evid
 - Inspect original payment instructions, proof history, receipts, and operator events.
 - Use expiring review leases to coordinate concurrent human decisions.
 - Record provisional acceptance, rejection, failure, follow-up, and verified supervisor exceptions.
-- Review simulated bank receipts, including unmatched receipts, shortfalls, overpayments, fees, and configured currency conversion.
+- Review bank receipts and exceptions. Local simulation covers unmatched receipts, shortfalls, overpayments, fees, and configured currency conversion. Plaid Sandbox can reconcile exact matches from a synthetic Spanish EUR receiving account.
 - Receive tenant-scoped server-sent events and refetch authoritative state from the API.
 
 ### Identity and merchant configuration
@@ -107,7 +107,7 @@ The optional OpenAI integration sends the proof and expected payment fields to t
 
 ### Reconciliation and deposit lifecycle
 
-Bank receipts are modeled separately from customer-uploaded proofs. The current MVP imports simulated receipt records. The worker matches a receipt to a deposit using its transfer reference, then checks account, amount, currency, and configured fee or FX rules. Unique constraints and transactional state transitions prevent a receipt from being allocated to multiple deposits.
+Bank receipts are modeled separately from customer-uploaded proofs. The local simulator and Plaid Sandbox feed the same receipt worker. The worker matches a reference, receiving account, amount, and currency. Simulated receipts also support configured fee and FX rules. Unique constraints and transactional state transitions prevent a receipt from being allocated to multiple deposits.
 
 An exact eligible receipt, configured fee match, or configured FX match can confirm a deposit. A shortfall or overpayment requires an authorized supervisor decision. Operators can provisionally accept eligible deposits while awaiting a receipt. Those deposits move to the claims queue after three weekdays in the merchant's configured timezone if a receipt has not arrived.
 
@@ -148,6 +148,7 @@ Browser operators use opaque server-side sessions in an HTTP cookie. Merchant in
 apps/
   clear-ledger-view/       React backoffice, routes, feature modules, browser tests
   clear-ledger-server/     NestJS API, worker, migrations, server tests
+  clear-ledger-demo/       Local deposit and Plaid Sandbox testing app
 docs/
   adr/                     Architecture decision records
   deposit-management.md    Deposit API and operator workflow
@@ -175,9 +176,9 @@ From the repository root, run:
 
 ```sh
 pnpm install --frozen-lockfile
-docker compose up --build -d --wait
+docker-compose up --build -d --wait
 curl -fsS http://localhost:8080/api/health
-docker compose exec worker node dist/smoke-queue.js
+docker-compose exec worker node dist/smoke-queue.js
 ```
 
 Open [http://localhost:8080](http://localhost:8080) for the public landing page. Choose **Try the demo** for the isolated interactive demo, or **Sign in** for the authenticated backoffice. Mailpit is available at [http://localhost:8025](http://localhost:8025). The readiness endpoint returns database and Redis status. The queue smoke check verifies that a BullMQ worker can process a job.
@@ -185,16 +186,32 @@ Open [http://localhost:8080](http://localhost:8080) for the public landing page.
 To stop the services while retaining local data, run:
 
 ```sh
-docker compose down
+docker-compose down
 ```
 
 To remove the containers and their local data volumes, run:
 
 ```sh
-docker compose down --volumes
+docker-compose down --volumes
 ```
 
 The Compose credentials and localhost endpoints are for local development only.
+
+To connect a synthetic Spanish EUR receiving account, follow the [Plaid Sandbox setup and test walkthrough](docs/deposit-management.md#plaid-sandbox).
+
+### Run the testing app
+
+Run the local stack and sign in as a test merchant admin. In **Merchant settings**, create a Merchant API key with **Create deposits** and **Read deposits**. Use a configured synthetic receiving account for testing. The assigned account and transfer reference appear after creating a deposit, including when ClearLedger routes a currency to the EUR fallback.
+
+Set `DEMO_MERCHANTS` in the repository root `.env` file to a JSON array with one named profile per merchant. For example, use `DEMO_MERCHANTS=[{"id":"northstar","name":"Northstar Commerce","apiKey":"cl_your_actual_merchant_key"}]`. The app reads these settings server-side.
+
+For Plaid Sandbox, configure the [Sandbox credentials](docs/deposit-management.md#plaid-sandbox) in the root Compose environment and give the merchant a current synthetic Spanish EUR receiving account. Set `PLAID_DEMO_BRIDGE_SECRET` and `DEMO_BRIDGE_SECRET` to the same value generated with `openssl rand -hex 32`. The bridge is disabled unless configured in a simulation environment. The helper uses First Platypus Bank by default. Set `PLAID_DEMO_INSTITUTION_ID` to use another Sandbox institution that supports Auth and Transactions.
+
+```sh
+docker-compose up --build -d --wait
+```
+
+Open [http://127.0.0.1:4180](http://127.0.0.1:4180). Select a merchant, create a EUR deposit, and choose **Create Sandbox account**. **Prefill transaction** copies the deposit’s amount and its `CL…` transfer reference into the credit form. If you enter the credit manually, use the transfer reference from the payment instructions. Choose **Post booked credit**, then **Refresh status** to check reconciliation. The worker fetches and matches the credit once Plaid makes it available. If the EUR receiving account is already connected outside the helper, use a test merchant with an unconnected synthetic account.
 
 ### Provision a merchant admin
 
@@ -203,7 +220,7 @@ With Compose running, run `bash script/onboarding.sh` and enter a merchant name,
 To provision the predefined Northstar test admin, run:
 
 ```sh
-docker compose exec server pnpm provision:demo
+docker-compose exec server pnpm provision:demo
 ```
 
 Open Mailpit and follow the latest activation email for `admin@northstar.example`. Set a password, then sign in at [http://localhost:8080/login](http://localhost:8080/login) with the account and its emailed verification code. The demo merchant is `Northstar Commerce`.
@@ -283,7 +300,7 @@ pnpm exec playwright install chromium --only-shell
 
 ## Current limitations
 
-- Bank receipts are simulated. There is no bank connection, actual funds movement, payout, or refund execution.
+- Bank data comes from the local simulator or Plaid Sandbox. Real bank access and moving funds are outside the current scope.
 - Local Compose uses development credentials, local proof storage, Mailpit, and simulation settings. It is not a production deployment configuration.
 - Proof assessment can use the local simulator or optional OpenAI configuration. The project does not include a model evaluation corpus or measured accuracy report.
 - The API and worker emit basic error logs and the API exposes a dependency readiness check. Distributed tracing, Jaeger/OpenTelemetry, metrics dashboards, and alerting are not configured.

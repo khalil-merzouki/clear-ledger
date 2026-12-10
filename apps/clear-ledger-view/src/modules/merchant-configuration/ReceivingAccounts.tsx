@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { z } from 'zod'
 import {
   accountFields,
@@ -15,9 +15,11 @@ function accountName(account: Account) {
 export function ReceivingAccounts({
   configuration,
   propose,
+  bankControls,
 }: {
   configuration: Configuration
   propose: ProposeChange
+  bankControls(id: string): ReactNode
 }) {
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState('')
@@ -154,6 +156,7 @@ export function ReceivingAccounts({
                         <dd>{account.bic}</dd>
                       </dl>
                     </details>
+                    {bankControls(account.id)}
                   </div>
                   <div className="configuration-actions">
                     <button
