@@ -1,35 +1,143 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { z } from 'zod'
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { api, message } from '../user-management/api'
 import {
-  api,
-  message,
-  post,
-  type ReconciliationChange,
-} from '../user-management/api'
-import { StepUp, type VerifiedAction } from '../user-management/StepUp'
-import { decisionSchema, reconciliationOverviewSchema } from './deposit-schema'
+  reconciliationOverviewSchema,
+  type ReconciliationOverview,
+} from './deposit-schema'
 import { useDepositUpdates } from './deposit-store'
-import { formatMoney } from './deposits'
+import { formatMinorMoney } from './deposits'
 import {
   reconciliationLabel,
   ReconciliationFindings,
 } from './ReconciliationFindings'
+import {
+  ReconciliationPages,
+  ReconciliationSearch,
+} from './ReconciliationListControls'
+import { ReconciliationMatching } from './ReconciliationMatching'
 
-type Overview = z.infer<typeof reconciliationOverviewSchema>
-type DepositChoice = Overview['deposits'][number]
-type TransactionChoice = Overview['transactions'][number]
-
-const visibleStatuses = [
-  'reconciled',
-  'awaiting-funds',
-  'evidence-unavailable',
-  'review-required',
-]
+const views = ['Exceptions', 'Unmatched items', 'Activity'] as const
+const firstPage = { search: '', page: 1 }
 const activityNames = [
-  'reconciliation-allocated-automatic',
-  'reconciliation-allocated-manual',
-  'reconciliation-reversed',
-]
+  ['reconciliation-allocated-automatic', 'Automatic matches'],
+  ['reconciliation-allocated-manual', 'Manual matches'],
+  ['reconciliation-reversed', 'Reversals'],
+] as const
+
+function ExceptionCard({
+  item,
+  expanded,
+  onToggle,
+  openDeposit,
+  reviewTransaction,
+}: {
+  item: ReconciliationOverview['cases'][number]
+  expanded: boolean
+  onToggle: () => void
+  openDeposit: (id: string) => void
+  reviewTransaction?: (id: string) => void
+}) {
+  const { depositId, receiptId, evidence } = item
+  const [reason, ...otherReasons] = item.reasons
+  const booked = evidence.transactions.filter(
+    ({ bookingStatus, direction }) =>
+      bookingStatus === 'booked' && direction !== 'debit',
+  )
+  const [credit] = booked
+  const [bankRecord] = evidence.transactions
+  const expected = evidence.deposit
+  const difference =
+    booked.length === 1 && expected?.currency === credit.currency
+      ? Number(credit.amountMinor) - Number(expected.amountMinor)
+      : 0
+  const headline = reason ? reconciliationLabel(reason) : 'Review required'
+  const reference =
+    expected?.reference ?? bankRecord?.references[0] ?? 'Bank transaction'
+
+  return (
+    <article className="reconciliation-exception">
+      <div className="reconciliation-exception-body">
+        <div className="reconciliation-exception-title">
+          <h3>{headline}</h3>
+          <p className="reconciliation-reference">{reference}</p>
+          {otherReasons.length > 0 && (
+            <small>{otherReasons.map(reconciliationLabel).join(' · ')}</small>
+          )}
+        </div>
+        <dl className="reconciliation-amounts">
+          {expected && (
+            <div>
+              <dt>Expected</dt>
+              <dd>
+                {formatMinorMoney(expected.amountMinor, expected.currency)}
+              </dd>
+            </div>
+          )}
+          <div>
+            <dt>{booked.length > 0 ? 'Received' : 'Bank evidence'}</dt>
+            <dd>
+              {booked.length === 1
+                ? formatMinorMoney(credit.amountMinor, credit.currency)
+                : booked.length > 1
+                  ? `${booked.length} booked credits`
+                  : bankRecord
+                    ? reconciliationLabel(bankRecord.bookingStatus)
+                    : 'No booked credit'}
+            </dd>
+            {difference !== 0 && expected && (
+              <dd className="reconciliation-warning">
+                {formatMinorMoney(
+                  String(Math.abs(difference)),
+                  expected.currency,
+                )}{' '}
+                {difference > 0 ? 'over' : 'short'}
+              </dd>
+            )}
+          </div>
+        </dl>
+        <div className="reconciliation-actions">
+          <button
+            type="button"
+            className="button"
+            aria-expanded={expanded}
+            onClick={onToggle}
+          >
+            {expanded ? 'Hide investigation' : 'View investigation'}
+            {expanded ? (
+              <ChevronUp size={15} aria-hidden="true" />
+            ) : (
+              <ChevronDown size={15} aria-hidden="true" />
+            )}
+          </button>
+          {depositId && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => openDeposit(depositId)}
+            >
+              Open deposit
+            </button>
+          )}
+          {receiptId && reviewTransaction && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => reviewTransaction(receiptId)}
+            >
+              Review transaction disposition
+            </button>
+          )}
+        </div>
+      </div>
+      {expanded && (
+        <div className="reconciliation-investigation">
+          <ReconciliationFindings id={item.id} />
+        </div>
+      )}
+    </article>
+  )
+}
 
 export function ReconciliationCases({
   elevated,
@@ -41,30 +149,36 @@ export function ReconciliationCases({
   reviewTransaction: (id: string) => void
 }) {
   const { change, invalidate } = useDepositUpdates()
-  const [data, setData] = useState<Overview>()
-  const [filter, setFilter] = useState({ search: '', from: '', through: '' })
-  const [page, setPage] = useState(1)
+  const [view, setView] = useState<(typeof views)[number]>('Exceptions')
+  const [data, setData] = useState<ReconciliationOverview>()
+  const [cases, setCases] = useState(firstPage)
+  const [deposits, setDeposits] = useState(firstPage)
+  const [transactions, setTransactions] = useState(firstPage)
+  const [period, setPeriod] = useState({ from: '', through: '' })
   const [error, setError] = useState('')
+  const [dateError, setDateError] = useState('')
   const [selectedCase, setSelectedCase] = useState<string>()
-  const [deposit, setDeposit] = useState<DepositChoice>()
-  const [receipt, setReceipt] = useState<TransactionChoice>()
-  const [verify, setVerify] = useState<VerifiedAction | null>(null)
+  const [matched, setMatched] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
     const query = new URLSearchParams({
-      page: String(page),
-      search: filter.search,
+      page: String(cases.page),
+      search: cases.search,
+      depositPage: String(deposits.page),
+      depositSearch: deposits.search,
+      transactionPage: String(transactions.page),
+      transactionSearch: transactions.search,
     })
-    if (filter.from) query.set('from', filter.from)
-    if (filter.through) query.set('through', filter.through)
+    if (period.from) query.set('from', period.from)
+    if (period.through) query.set('through', period.through)
     void api('operations/reconciliation?' + query, {
       schema: reconciliationOverviewSchema,
       signal: controller.signal,
     })
-      .then((view) => {
+      .then((result) => {
         if (!controller.signal.aborted) {
-          setData(view)
+          setData(result)
           setError('')
         }
       })
@@ -72,281 +186,235 @@ export function ReconciliationCases({
         if (!controller.signal.aborted) setError(message(failure))
       })
     return () => controller.abort()
-  }, [page, filter, change])
+  }, [cases, deposits, transactions, period, change])
 
-  function applyFilters(event: FormEvent<HTMLFormElement>) {
+  function applyPeriod(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    setPage(1)
-    setFilter({
-      search: String(fields.get('search')),
-      from: String(fields.get('from')),
-      through: String(fields.get('through')),
-    })
+    const from = String(fields.get('from'))
+    const through = String(fields.get('through'))
+    if (from && through && from > through) {
+      setDateError('The end date must be on or after the start date.')
+      return
+    }
+    setDateError('')
+    setPeriod({ from, through })
   }
 
-  function link(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const reason = decisionSchema.safeParse(
-      new FormData(event.currentTarget).get('reason'),
-    )
-    if (!deposit || !receipt?.evidenceRevision || !reason.success) return
-    const action: ReconciliationChange = {
-      action: 'reconcile-transaction',
-      depositId: deposit.id,
-      version: deposit.version,
-      receiptId: receipt.id,
-      evidenceRevision: receipt.evidenceRevision,
-      reason: reason.data,
-    }
-    setVerify({
-      title: 'Reconcile deposit with bank transaction',
-      operation: { kind: 'deposit-sensitive', change: action },
-      execute: async (grant) => {
-        await post('operations/deposit-changes', { grant, change: action })
-        setDeposit(undefined)
-        setReceipt(undefined)
-        invalidate()
-      },
-    })
-  }
+  const count = (status: string) =>
+    data?.stats.statuses.find((item) => item.status === status)?.count ?? 0
 
   return (
     <section
-      className="table-panel identity-panel"
+      className="table-panel reconciliation-workspace"
       aria-label="Reconciliation workspace"
     >
-      <h2>Reconciliation workspace</h2>
-      <form
-        className="identity-form configuration-form"
-        onSubmit={applyFilters}
-      >
-        <label>
-          Search deposits, references, or exceptions
-          <input name="search" maxLength={120} />
-        </label>
-        <label>
-          Activity from (UTC)
-          <input name="from" type="date" />
-        </label>
-        <label>
-          Activity through (UTC)
-          <input name="through" type="date" />
-        </label>
-        <button className="button" type="submit">
-          Apply filters
-        </button>
-      </form>
+      <dl className="reconciliation-metrics">
+        <div className="reconciliation-metric-open">
+          <dt>Open exceptions</dt>
+          <dd>
+            {data
+              ? (data.stats.openExceptions ?? count('review-required'))
+              : '—'}
+          </dd>
+        </div>
+        <div>
+          <dt>Reconciled deposits</dt>
+          <dd>{data ? count('reconciled') : '—'}</dd>
+        </div>
+        <div>
+          <dt>Awaiting funds</dt>
+          <dd>{data ? count('awaiting-funds') : '—'}</dd>
+        </div>
+        <div>
+          <dt>Evidence unavailable</dt>
+          <dd>{data ? count('evidence-unavailable') : '—'}</dd>
+        </div>
+        <div>
+          <dt>Unmatched credits</dt>
+          <dd>{data?.stats.unmatchedTransactions ?? '—'}</dd>
+        </div>
+      </dl>
+      <nav className="reconciliation-views" aria-label="Reconciliation views">
+        {views.map((label) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={view === label}
+            onClick={() => {
+              setView(label)
+              setMatched(false)
+            }}
+          >
+            {label === 'Unmatched items' && elevated
+              ? 'Manual matching'
+              : label}
+          </button>
+        ))}
+      </nav>
       {error && (
-        <p className="error" role="alert">
+        <p className="reconciliation-message error" role="alert">
           {error}
+        </p>
+      )}
+      {!data && !error && (
+        <p className="reconciliation-message" role="status">
+          Loading reconciliation…
         </p>
       )}
       {data && (
         <>
-          <dl className="detail-grid">
-            {visibleStatuses.map((status) => (
-              <div key={status}>
-                <dt>{reconciliationLabel(status)}</dt>
-                <dd>
-                  {data.stats.statuses.find((row) => row.status === status)
-                    ?.count ?? 0}
-                </dd>
+          {view === 'Exceptions' && (
+            <section
+              className="reconciliation-content"
+              aria-labelledby="reconciliation-exceptions"
+            >
+              <div className="reconciliation-heading">
+                <h2 id="reconciliation-exceptions">Open exceptions</h2>
+                <ReconciliationSearch
+                  label="Search exceptions"
+                  placeholder="Transfer reference or reason"
+                  value={cases.search}
+                  onSearch={(search) => {
+                    setSelectedCase(undefined)
+                    setCases({ search, page: 1 })
+                  }}
+                />
               </div>
-            ))}
-            <div>
-              <dt>Unmatched bank transactions</dt>
-              <dd>{data.stats.unmatchedTransactions}</dd>
-            </div>
-          </dl>
-          <details>
-            <summary>Exception counts and period activity</summary>
-            <ul>
-              {data.stats.exceptionReasons.map(({ reason, count }) => (
-                <li key={reason}>
-                  {reconciliationLabel(reason)} · {count}
-                </li>
+              {!data.cases.length && (
+                <p className="reconciliation-empty">
+                  {cases.search
+                    ? 'No exceptions match this search.'
+                    : 'No open exceptions.'}
+                </p>
+              )}
+              {data.cases.map((item) => (
+                <ExceptionCard
+                  key={item.id}
+                  item={item}
+                  expanded={selectedCase === item.id}
+                  onToggle={() =>
+                    setSelectedCase(
+                      selectedCase === item.id ? undefined : item.id,
+                    )
+                  }
+                  openDeposit={openDeposit}
+                  reviewTransaction={elevated ? reviewTransaction : undefined}
+                />
               ))}
-            </ul>
-            <ul>
-              {activityNames.map((name) => (
-                <li key={name}>
-                  {reconciliationLabel(name)} ·{' '}
-                  {data.stats.activity.find((item) => item.action === name)
-                    ?.count ?? 0}
-                </li>
-              ))}
-            </ul>
-          </details>
-          <h3>Open exceptions</h3>
-          {!data.cases.length && <p>No open exceptions match these filters.</p>}
-          {data.cases.map((item) => (
-            <div className="assessment" key={item.id}>
-              <strong>
-                {item.evidence.deposit?.reference ?? 'Bank transaction'} ·{' '}
-                {item.reasons.map(reconciliationLabel).join(' · ')}
-              </strong>
-              <p>
-                {item.evidence.transactions
-                  .map((transaction) =>
-                    formatMoney(
-                      String(Number(transaction.amountMinor) / 100),
-                      transaction.currency,
-                    ),
-                  )
-                  .join(' · ')}
+              <ReconciliationPages
+                label="exceptions"
+                page={cases.page}
+                hasNext={data.next?.cases ?? data.hasNext}
+                onPage={(page) => {
+                  setSelectedCase(undefined)
+                  setCases({ ...cases, page })
+                }}
+              />
+            </section>
+          )}
+          <section
+            className="reconciliation-content"
+            aria-label={elevated ? 'Manual matching' : 'Unmatched items'}
+            hidden={view !== 'Unmatched items'}
+          >
+            {matched && (
+              <p role="status" className="reconciliation-success">
+                Deposit reconciled.
               </p>
-              <button
-                type="button"
-                className="button"
-                aria-expanded={selectedCase === item.id}
-                onClick={() =>
-                  setSelectedCase(
-                    selectedCase === item.id ? undefined : item.id,
-                  )
-                }
-              >
-                Investigation details
-              </button>
-              {item.depositId && (
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => openDeposit(item.depositId!)}
+            )}
+            <ReconciliationMatching
+              data={data}
+              elevated={elevated}
+              openDeposit={openDeposit}
+              depositFilter={deposits}
+              transactionFilter={transactions}
+              onDepositFilter={setDeposits}
+              onTransactionFilter={setTransactions}
+              onMatched={() => {
+                setMatched(true)
+                invalidate()
+              }}
+            />
+          </section>
+          {view === 'Activity' && (
+            <section
+              className="reconciliation-content"
+              aria-labelledby="reconciliation-activity"
+            >
+              <div className="reconciliation-heading">
+                <h2 id="reconciliation-activity">Reconciliation activity</h2>
+                <form
+                  key={period.from + ':' + period.through}
+                  className="identity-form reconciliation-period"
+                  onSubmit={applyPeriod}
                 >
-                  Open deposit
-                </button>
-              )}
-              {elevated && item.receiptId && (
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => reviewTransaction(item.receiptId!)}
-                >
-                  Review transaction disposition
-                </button>
-              )}
-              {selectedCase === item.id && (
-                <ReconciliationFindings key={item.id} id={item.id} />
-              )}
-            </div>
-          ))}
-          <h3>Unreconciled deposits</h3>
-          {!data.deposits.length && (
-            <p>No unreconciled deposits match these filters.</p>
-          )}
-          <ul>
-            {data.deposits.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => openDeposit(item.id)}
-                >
-                  {item.reference}
-                </button>{' '}
-                {formatMoney(
-                  String(Number(item.amountMinor) / 100),
-                  item.currency,
-                )}{' '}
-                · {reconciliationLabel(item.status)}
-                {elevated && (
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => setDeposit(item)}
-                  >
-                    Select deposit {item.reference}
+                  <label>
+                    From (UTC)
+                    <input name="from" type="date" defaultValue={period.from} />
+                  </label>
+                  <label>
+                    Through (UTC)
+                    <input
+                      name="through"
+                      type="date"
+                      defaultValue={period.through}
+                    />
+                  </label>
+                  <button type="submit" className="button">
+                    Apply dates
                   </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          <h3>Unmatched bank transactions</h3>
-          {!data.transactions.length && (
-            <p>No unmatched transactions match these filters.</p>
-          )}
-          <ul>
-            {data.transactions.map((item) => (
-              <li key={item.id}>
-                {item.reference || 'Missing reference'} ·{' '}
-                {formatMoney(item.amount, item.currency)} ·{' '}
-                {reconciliationLabel(item.bankStatus ?? item.status)}
-                {item.reviewReason && <span> · {item.reviewReason}</span>}
-                {elevated &&
-                  item.bankStatus === 'booked' &&
-                  item.reliableIdentity &&
-                  !item.reviewReason && (
+                  {(period.from || period.through) && (
                     <button
                       type="button"
-                      className="button"
-                      onClick={() => setReceipt(item)}
-                      aria-label={`Select bank transaction ${item.externalId}`}
+                      className="text-button"
+                      onClick={() => {
+                        setDateError('')
+                        setPeriod({ from: '', through: '' })
+                      }}
                     >
-                      Select transaction
+                      Clear dates
                     </button>
                   )}
-              </li>
-            ))}
-          </ul>
-          {elevated && (deposit || receipt) && (
-            <form className="identity-form" onSubmit={link}>
-              <h3>Manual reconciliation</h3>
-              <p>
-                {deposit?.reference ?? 'Select a deposit'} ·{' '}
-                {receipt?.reference ||
-                  (receipt && formatMoney(receipt.amount, receipt.currency)) ||
-                  'Select a bank transaction'}
-              </p>
-              <label>
-                Reconciliation reason
-                <textarea
-                  name="reason"
-                  minLength={3}
-                  maxLength={500}
-                  required
-                />
-              </label>
-              <button
-                className="button primary"
-                type="submit"
-                disabled={!deposit || !receipt}
-              >
-                Verify reconciliation
-              </button>
-              <button
-                className="button"
-                type="button"
-                onClick={() => {
-                  setDeposit(undefined)
-                  setReceipt(undefined)
-                }}
-              >
-                Clear selection
-              </button>
-            </form>
+                </form>
+              </div>
+              {dateError && (
+                <p className="error" role="alert">
+                  {dateError}
+                </p>
+              )}
+              <dl className="reconciliation-metrics reconciliation-activity-metrics">
+                {activityNames.map(([name, label]) => (
+                  <div key={name}>
+                    <dt>{label}</dt>
+                    <dd>
+                      {data.stats.activity.find((item) => item.action === name)
+                        ?.count ?? 0}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="reconciliation-list">
+                <h3>Current deposit exceptions by reason</h3>
+                {data.stats.exceptionReasons.length ? (
+                  <dl className="reconciliation-tallies">
+                    {data.stats.exceptionReasons.map(({ reason, count }) => (
+                      <div key={reason}>
+                        <dt>{reconciliationLabel(reason)}</dt>
+                        <dd>{count}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : (
+                  <p className="reconciliation-empty">
+                    No open deposit exceptions.
+                  </p>
+                )}
+              </div>
+            </section>
           )}
-          <footer className="table-footer">
-            <button
-              type="button"
-              className="button"
-              disabled={page === 1}
-              onClick={() => setPage(page - 1)}
-            >
-              Previous cases and transactions
-            </button>
-            <button
-              type="button"
-              className="button"
-              disabled={!data.hasNext}
-              onClick={() => setPage(page + 1)}
-            >
-              Next cases and transactions
-            </button>
-          </footer>
         </>
       )}
-      {verify && <StepUp action={verify} onClose={() => setVerify(null)} />}
     </section>
   )
 }

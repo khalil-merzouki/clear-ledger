@@ -101,7 +101,9 @@ const reconciliationCaseSchema = z.object({
   evidenceVersion: z.string(),
   resolvedAt: timestamp.nullable(),
   evidence: z.object({
-    deposit: z.object({ reference: z.string() }).nullable(),
+    deposit: z
+      .object({ reference: z.string(), amountMinor: z.string(), currency })
+      .nullable(),
     transactions: z.array(
       z.object({
         id: z.uuid(),
@@ -109,6 +111,7 @@ const reconciliationCaseSchema = z.object({
         amountMinor: z.string(),
         currency,
         bookingStatus: z.string(),
+        direction: z.string().optional(),
         references: z.array(z.string()),
         reviewReason: z.string().nullable(),
       }),
@@ -147,13 +150,24 @@ export const reconciliationOverviewSchema = z.object({
     receiptSchema.extend({ receivingAccountId: z.uuid().nullable() }),
   ),
   hasNext: z.boolean(),
+  next: z
+    .object({
+      cases: z.boolean(),
+      deposits: z.boolean(),
+      transactions: z.boolean(),
+    })
+    .optional(),
   stats: z.object({
+    openExceptions: z.int().optional(),
     statuses: z.array(z.object({ status: z.string(), count: z.int() })),
     exceptionReasons: z.array(z.object({ reason: z.string(), count: z.int() })),
     activity: z.array(z.object({ action: z.string(), count: z.int() })),
     unmatchedTransactions: z.int(),
   }),
 })
+export type ReconciliationOverview = z.infer<
+  typeof reconciliationOverviewSchema
+>
 export type ReconciliationDetailData = z.infer<
   typeof reconciliationDetailSchema
 >

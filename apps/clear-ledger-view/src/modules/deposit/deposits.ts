@@ -29,6 +29,9 @@ export const formatMoney = (amount: string, currency: string) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(
     Number(amount),
   )
+export const formatMinorMoney = (amount: string, currency: string) =>
+  formatMoney(String(Number(amount) / 100), currency)
+
 export const formatTableMoney = (amount: string, currency: string) =>
   new Intl.NumberFormat('en-GB', {
     style: 'currency',

@@ -196,6 +196,10 @@ export const reconciliationFilter = z
   .strictObject({
     page: z.coerce.number().int().min(1).max(10_000).default(1),
     search: z.string().trim().max(120).default(''),
+    depositPage: z.coerce.number().int().min(1).max(10_000).optional(),
+    transactionPage: z.coerce.number().int().min(1).max(10_000).optional(),
+    depositSearch: z.string().trim().max(120).optional(),
+    transactionSearch: z.string().trim().max(120).optional(),
     from: z.iso.date().optional(),
     through: z.iso.date().optional(),
   })

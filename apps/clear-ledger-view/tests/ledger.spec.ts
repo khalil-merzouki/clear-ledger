@@ -371,7 +371,7 @@ test('shows investigation evidence and verifies a manual reconciliation from the
     evidenceVersion: 'version-1',
     resolvedAt: null,
     evidence: {
-      deposit: { reference: ref },
+      deposit: { reference: ref, amountMinor: '12500', currency: 'CHF' },
       transactions: [
         {
           id: receiptId,
@@ -393,8 +393,10 @@ test('shows investigation evidence and verifies a manual reconciliation from the
     evidenceRevision: 1,
     receivingAccountId: otherId,
   }
-  await page.route(/\/api\/operations\/reconciliation\?/, (route) =>
-    route.fulfill({
+  const filters: URLSearchParams[] = []
+  await page.route(/\/api\/operations\/reconciliation\?/, (route) => {
+    filters.push(new URL(route.request().url()).searchParams)
+    return route.fulfill({
       json: {
         cases: [exception],
         deposits: [
@@ -411,6 +413,7 @@ test('shows investigation evidence and verifies a manual reconciliation from the
         ],
         transactions: [bankTransaction],
         hasNext: false,
+        next: { cases: false, deposits: true, transactions: false },
         stats: {
           statuses: [{ status: 'review-required', count: 1 }],
           exceptionReasons: [{ reason: 'amount-discrepancy', count: 1 }],
@@ -418,8 +421,8 @@ test('shows investigation evidence and verifies a manual reconciliation from the
           activity: [],
         },
       },
-    }),
-  )
+    })
+  })
   await page.route('**/api/operations/reconciliation/' + caseId, (route) =>
     route.fulfill({
       json: {
@@ -458,18 +461,76 @@ test('shows investigation evidence and verifies a manual reconciliation from the
     route.fulfill({ json: {} }),
   )
   await page.goto('/reconciliation')
-  await page.getByRole('button', { name: 'Investigation details' }).click()
+  const workspaceRegion = page.getByRole('region', {
+    name: 'Reconciliation workspace',
+  })
+  await expect(
+    workspaceRegion.getByText('Expected', { exact: true }),
+  ).toBeVisible()
+  await expect(
+    workspaceRegion.getByText('Received', { exact: true }),
+  ).toBeVisible()
+  await expect(workspaceRegion.getByText(/CHF\s*5\.00 over/)).toBeVisible()
+  await expect(
+    workspaceRegion.getByRole('heading', { name: 'Unreconciled deposits' }),
+  ).toBeHidden()
+  await expect(workspaceRegion.getByLabel('From (UTC)')).toBeHidden()
+  await workspaceRegion
+    .getByRole('searchbox', { name: 'Search exceptions' })
+    .fill('amount discrepancy')
+  await workspaceRegion
+    .getByRole('searchbox', { name: 'Search exceptions' })
+    .press('Enter')
+  await expect
+    .poll(() => filters.at(-1)?.get('search'))
+    .toBe('amount discrepancy')
+  await page.getByRole('button', { name: 'View investigation' }).click()
   await expect(
     page.getByText('The booked amount exceeds', { exact: false }),
   ).toBeVisible()
   await page.getByText('Tool execution history and evidence').click()
   await expect(page.getByText('search bank transactions')).toBeVisible()
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await expect(
+    workspaceRegion.getByRole('heading', { name: 'Reconciliation activity' }),
+  ).toBeVisible()
+  await workspaceRegion.getByLabel('From (UTC)').fill('2026-11-25')
+  await workspaceRegion.getByLabel('Through (UTC)').fill('2026-11-27')
+  await workspaceRegion.getByRole('button', { name: 'Apply dates' }).click()
+  await expect.poll(() => filters.at(-1)?.get('through')).toBe('2026-11-27')
+  await page
+    .getByRole('button', { name: 'Manual matching', exact: true })
+    .click()
+  await expect(workspaceRegion.getByLabel('From (UTC)')).toBeHidden()
+  await workspaceRegion
+    .getByRole('searchbox', { name: 'Search deposits' })
+    .fill(ref)
+  await workspaceRegion
+    .getByRole('searchbox', { name: 'Search deposits' })
+    .press('Enter')
+  await expect.poll(() => filters.at(-1)?.get('depositSearch')).toBe(ref)
+  await expect.poll(() => filters.at(-1)?.get('transactionSearch')).toBe('')
+  await workspaceRegion.getByRole('button', { name: 'Next deposits' }).click()
+  await expect.poll(() => filters.at(-1)?.get('depositPage')).toBe('2')
+  await expect.poll(() => filters.at(-1)?.get('transactionPage')).toBe('1')
+  await workspaceRegion
+    .getByRole('button', { name: 'Previous deposits' })
+    .click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect
+    .poll(() =>
+      workspaceRegion.evaluate(
+        (region) => region.scrollWidth <= region.clientWidth,
+      ),
+    )
+    .toBe(true)
   await page.getByRole('button', { name: 'Select deposit ' + ref }).click()
   await page
     .getByRole('button', {
       name: 'Select bank transaction ' + receipt.externalId,
     })
     .click()
+  await expect(page.getByLabel('Reconciliation reason')).toBeFocused()
   await page
     .getByLabel('Reconciliation reason')
     .fill('Merchant verified the incoming payment')

@@ -2867,6 +2867,22 @@ test('holds competing credits across pages, investigates a version once, and fla
   )
   if (!ambiguity) throw new Error('Missing competing credit case')
   expect(ambiguity.reasons).toEqual(['ambiguous-match'])
+  const filtered = await app.operations.reconciliationOverview(
+    admin.request(),
+    {
+      search: 'ambiguous match',
+      depositSearch: missing.instructions.reference,
+      transactionSearch: competing.instructions.reference,
+      transactionPage: '2',
+    },
+  )
+  expect(filtered.cases.map((entry) => entry.id)).toEqual([ambiguity.id])
+  expect(filtered.deposits).toEqual([
+    expect.objectContaining({ id: missing.id }),
+  ])
+  expect(filtered.transactions).toEqual([])
+  expect(filtered.stats.openExceptions).toBe(overview.cases.length)
+
   expect(
     overview.cases.find((entry) => entry.depositId === missing.id)?.reasons,
   ).toEqual(['funds-missing'])

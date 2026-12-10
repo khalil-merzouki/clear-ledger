@@ -2380,3 +2380,310 @@ svg {
   justify-content: space-between;
   margin-bottom: 16px;
 }
+
+.reconciliation-workspace {
+  container: reconciliation / inline-size;
+}
+.reconciliation-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 16px 16px 12px;
+}
+.reconciliation-metrics > div,
+.reconciliation-pair > div {
+  padding: 10px 12px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.reconciliation-metrics > .reconciliation-metric-open {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.reconciliation-metrics dt,
+.reconciliation-amounts dt,
+.reconciliation-pair dt {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.reconciliation-metrics dd {
+  margin: 3px 0 0;
+  font-size: 1.45rem;
+  font-weight: 720;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.reconciliation-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.reconciliation-views button {
+  min-height: 42px;
+  padding: 6px 10px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+.reconciliation-views button:hover,
+.reconciliation-views button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--hover);
+}
+.reconciliation-views button[aria-pressed='true'] {
+  border-bottom-color: var(--accent);
+}
+.reconciliation-content {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+}
+.reconciliation-content[hidden] {
+  display: none;
+}
+.reconciliation-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.reconciliation-heading h2 {
+  font-size: 1.05rem;
+}
+.reconciliation-heading h3,
+.reconciliation-list h3,
+.reconciliation-exception h3 {
+  font-size: 0.93rem;
+}
+.reconciliation-search,
+.reconciliation-actions,
+.reconciliation-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.reconciliation-search .search-field {
+  min-height: 37px;
+  flex: 1 1 175px;
+}
+.reconciliation-content > .reconciliation-heading .reconciliation-search {
+  flex: 0 1 400px;
+}
+.reconciliation-exception,
+.reconciliation-list,
+.reconciliation-selection {
+  min-width: 0;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.reconciliation-exception-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(175px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px;
+}
+.reconciliation-reference {
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+}
+.reconciliation-exception-title p,
+.reconciliation-exception-title small,
+.reconciliation-rows small,
+.reconciliation-pair small,
+.reconciliation-empty,
+.reconciliation-message {
+  color: var(--muted);
+}
+.reconciliation-exception-title p,
+.reconciliation-exception-title small,
+.reconciliation-rows small,
+.reconciliation-pair small {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.reconciliation-amounts,
+.reconciliation-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.reconciliation-amounts dd,
+.reconciliation-pair dd {
+  margin: 3px 0 0;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.reconciliation-amounts dd:first-of-type {
+  font-weight: 700;
+}
+.reconciliation-warning {
+  color: #ffd487;
+}
+.reconciliation-amounts .reconciliation-warning {
+  font-size: 0.76rem;
+}
+.reconciliation-actions {
+  flex-direction: column;
+  align-items: flex-end;
+}
+.reconciliation-investigation {
+  border-top: 1px solid var(--border);
+  padding: 0 13px;
+}
+.reconciliation-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.reconciliation-list,
+.reconciliation-selection {
+  padding: 12px;
+}
+.reconciliation-list {
+  display: grid;
+  gap: 10px;
+}
+.reconciliation-selection,
+.reconciliation-confirm {
+  display: grid;
+  gap: 12px;
+}
+.reconciliation-confirm {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+.reconciliation-confirm textarea {
+  width: 100%;
+  min-height: 47px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--strong-border);
+  border-radius: 7px;
+  resize: vertical;
+}
+.reconciliation-rows,
+.reconciliation-tallies {
+  padding: 0;
+  margin: 0;
+}
+.reconciliation-rows:empty {
+  display: none;
+}
+.reconciliation-rows li,
+.reconciliation-tallies > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+}
+.reconciliation-rows li > div:first-child {
+  min-width: 0;
+}
+.reconciliation-rows li[data-selected='true'] {
+  padding-inline: 8px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+.reconciliation-rows .text-button {
+  padding: 0;
+  text-align: left;
+}
+.reconciliation-row-actions {
+  display: grid;
+  justify-items: end;
+  gap: 5px;
+  text-align: right;
+}
+.reconciliation-row-actions strong {
+  white-space: nowrap;
+  font-size: 0.85rem;
+}
+.reconciliation-row-actions .button {
+  min-height: 30px;
+}
+.reconciliation-pagination {
+  justify-content: flex-end;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.reconciliation-pagination .button {
+  min-height: 32px;
+  padding: 0 7px;
+}
+.reconciliation-empty {
+  padding: 12px 0;
+  font-size: 0.88rem;
+}
+.reconciliation-message {
+  padding: 12px 16px;
+}
+.reconciliation-period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.reconciliation-activity-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0;
+}
+.reconciliation-tallies dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.reconciliation-success {
+  color: #92e6b9;
+}
+
+@container reconciliation (max-width: 675px) {
+  .reconciliation-exception-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .reconciliation-actions {
+    flex-direction: row;
+    align-items: center;
+  }
+  .reconciliation-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container reconciliation (max-width: 430px) {
+  .reconciliation-metrics,
+  .reconciliation-views,
+  .reconciliation-content {
+    padding-inline: 10px;
+  }
+  .reconciliation-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .reconciliation-metrics > div {
+    padding: 8px;
+  }
+  .reconciliation-activity-metrics {
+    padding-inline: 0;
+  }
+  .reconciliation-confirm {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+  .reconciliation-confirm label {
+    width: 100%;
+  }
+}

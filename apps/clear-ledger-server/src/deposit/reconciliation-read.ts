@@ -103,7 +103,8 @@ export async function reconciliationOverview(
   merchant: string,
   filter: ReconciliationFilter,
 ) {
-  const skip = (filter.page - 1) * 25
+  const pageSize = 25
+  const skip = (filter.page - 1) * pageSize
   const search = filter.search.toUpperCase()
   const [cases, deposits, receipts, statuses, reasons, unmatched, activity] =
     await Promise.all([
@@ -112,7 +113,13 @@ export async function reconciliationOverview(
        WHERE merchant_id = $1 AND resolved_at IS NULL
          AND ($2 = '' OR strpos(upper(coalesce(evidence->'deposit'->>'reference', '')), $2) > 0
            OR strpos(upper(coalesce(deposit_id::text, receipt_id::text)), $2) > 0
-           OR strpos(upper(array_to_string(reasons, ', ')), $2) > 0)
+           OR strpos(upper(replace(array_to_string(reasons, ', '), '-', ' ')), replace($2, '-', ' ')) > 0
+           OR EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(evidence->'transactions') AS bank_transaction
+             CROSS JOIN LATERAL jsonb_array_elements_text(bank_transaction->'references') AS reference
+             WHERE strpos(upper(reference), $2) > 0
+           ))
        ORDER BY updated_at DESC, id LIMIT 26 OFFSET $3`,
         [merchant, search, skip],
       ),
@@ -123,23 +130,36 @@ export async function reconciliationOverview(
        WHERE merchant_id = $1 AND state NOT IN ('failed','rejected') AND reconciliation_status <> 'reconciled'
          AND ($2 = '' OR strpos(upper(transfer_reference), $2) > 0 OR upper(id::text) = $2)
        ORDER BY created_at DESC, id LIMIT 26 OFFSET $3`,
-        [merchant, search, skip],
+        [
+          merchant,
+          filter.depositSearch?.toUpperCase() ?? search,
+          filter.depositPage === undefined
+            ? skip
+            : (filter.depositPage - 1) * pageSize,
+        ],
       ),
       db.query<ReceiptRow>(
         `SELECT * FROM bank_receipts WHERE merchant_id = $1 AND allocated_id IS NULL AND status <> 'resolved'
          AND bank_status IN ('booked','pending') AND bank_direction = 'credit'
          AND ($2 = '' OR strpos(upper(reference), $2) > 0 OR strpos(upper(external_id), $2) > 0 OR upper(id::text) = $2)
        ORDER BY received_at DESC, id LIMIT 26 OFFSET $3`,
-        [merchant, search, skip],
+        [
+          merchant,
+          filter.transactionSearch?.toUpperCase() ?? search,
+          filter.transactionPage === undefined
+            ? skip
+            : (filter.transactionPage - 1) * pageSize,
+        ],
       ),
       db.query<{ status: string; count: number }>(
         `SELECT reconciliation_status AS status, count(*)::int FROM deposits WHERE merchant_id = $1
        GROUP BY reconciliation_status`,
         [merchant],
       ),
-      db.query<{ reason: string; count: number }>(
-        `SELECT reasons[1] AS reason, count(*)::int FROM reconciliation_exceptions
-       WHERE merchant_id = $1 AND deposit_id IS NOT NULL AND resolved_at IS NULL GROUP BY reasons[1]`,
+      db.query<{ reason: string; count: number; total: number }>(
+        `SELECT reasons[1] AS reason, count(*) FILTER (WHERE deposit_id IS NOT NULL)::int AS count,
+         count(*)::int AS total FROM reconciliation_exceptions
+       WHERE merchant_id = $1 AND resolved_at IS NULL GROUP BY reasons[1] ORDER BY count DESC, reason`,
         [merchant],
       ),
       db.query<{ count: number }>(
@@ -161,19 +181,29 @@ export async function reconciliationOverview(
         [merchant, filter.from ?? null, filter.through ?? null],
       ),
     ])
+  const next = {
+    cases: cases.rows.length > pageSize,
+    deposits: deposits.rows.length > pageSize,
+    transactions: receipts.rows.length > pageSize,
+  }
   return {
-    cases: cases.rows.slice(0, 25),
-    deposits: deposits.rows.slice(0, 25),
-    transactions: receipts.rows.slice(0, 25).map((receipt) => ({
+    cases: cases.rows.slice(0, pageSize),
+    deposits: deposits.rows.slice(0, pageSize),
+    transactions: receipts.rows.slice(0, pageSize).map((receipt) => ({
       ...publicReceipt(receipt),
       receivingAccountId: receipt.bank_account_id ?? null,
     })),
-    hasNext: [cases, deposits, receipts].some(
-      (result) => result.rows.length > 25,
-    ),
+    hasNext: Object.values(next).some(Boolean),
+    next,
     stats: {
       statuses: statuses.rows,
-      exceptionReasons: reasons.rows,
+      openExceptions: reasons.rows.reduce(
+        (total, item) => total + item.total,
+        0,
+      ),
+      exceptionReasons: reasons.rows
+        .filter(({ count }) => count > 0)
+        .map(({ reason, count }) => ({ reason, count })),
       unmatchedTransactions: unmatched.rows[0]?.count ?? 0,
       activity: activity.rows,
     },
