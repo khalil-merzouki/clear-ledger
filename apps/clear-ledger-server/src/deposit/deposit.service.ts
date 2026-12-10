@@ -1,3 +1,9 @@
+import {
+  allocateReceipt,
+  evaluateDeposit,
+  lockReconciliation,
+} from './reconciliation-engine'
+import { reconciliationForDeposit } from './reconciliation-read'
 import { randomBytes } from 'node:crypto'
 import {
   ConflictException,
@@ -249,34 +255,38 @@ export class DepositService {
 
   async detail(session: Session, id: string) {
     const row = await depositById(this.db, session.merchant_id, id)
-    const [events, proofs, receipts, lease] = await Promise.all([
-      this.db.query(
-        'SELECT action, actor, detail, created_at AS "createdAt" FROM deposit_events WHERE deposit_id = $1 ORDER BY id DESC LIMIT 100',
-        [id],
-      ),
-      this.db.query(
-        `SELECT id, status, content_type AS "contentType", outcome, assessment, created_at AS "createdAt"
+    const [events, proofs, receipts, lease, reconciliation] = await Promise.all(
+      [
+        this.db.query(
+          'SELECT action, actor, detail, created_at AS "createdAt" FROM deposit_events WHERE deposit_id = $1 ORDER BY id DESC LIMIT 100',
+          [id],
+        ),
+        this.db.query(
+          `SELECT id, status, content_type AS "contentType", outcome, assessment, created_at AS "createdAt"
         FROM deposit_proofs WHERE deposit_id = $1 ORDER BY created_at DESC, id DESC`,
-        [id],
-      ),
-      this.db.query<ReceiptRow>(
-        'SELECT * FROM bank_receipts WHERE merchant_id = $1 AND candidate_id = $2 ORDER BY created_at DESC',
-        [session.merchant_id, id],
-      ),
-      this.db.query<{ owner: string; mine: boolean; expiresAt: Date }>(
-        `
+          [id],
+        ),
+        this.db.query<ReceiptRow>(
+          'SELECT * FROM bank_receipts WHERE merchant_id = $1 AND candidate_id = $2 ORDER BY created_at DESC',
+          [session.merchant_id, id],
+        ),
+        this.db.query<{ owner: string; mine: boolean; expiresAt: Date }>(
+          `
         SELECT u.email AS owner, l.user_id = $2 AS mine, l.expires_at AS "expiresAt"
         FROM deposit_review_leases l JOIN merchant_users u ON u.id = l.user_id WHERE l.deposit_id = $1 AND l.expires_at > now()
       `,
-        [id, session.id],
-      ),
-    ])
+          [id, session.id],
+        ),
+        reconciliationForDeposit(this.db, session.merchant_id, id),
+      ],
+    )
     return {
       deposit: publicDeposit(row),
       events: events.rows,
       proofs: proofs.rows,
       receipts: receipts.rows.map(publicReceipt),
       lease: lease.rows[0] ?? null,
+      reconciliation,
     }
   }
 
@@ -418,7 +428,10 @@ export class DepositService {
 
   async sensitive(
     session: Session,
-    change: Extract<SensitiveChange, { depositId: string }>,
+    change: Extract<
+      SensitiveChange,
+      { action: 'resolve-receipt' | 'manual-confirm' }
+    >,
     grant: string,
     lease: string,
   ) {
@@ -427,6 +440,7 @@ export class DepositService {
       if (actor.role === 'agent') throw forbidden()
       if (actor.is_demo && change.action !== 'resolve-receipt')
         throw forbidden()
+      await lockReconciliation(db, actor.merchant_id)
       // Receipt modifications lock the receipt before the deposit, as the worker does.
       let receipt: ReceiptRow | undefined
       if (change.action === 'resolve-receipt') {
@@ -460,8 +474,8 @@ export class DepositService {
           if (receipt.status !== expected || row.version !== change.version)
             throw new ConflictException('This exception changed')
           await db.query(
-            "UPDATE bank_receipts SET status = 'resolved' WHERE id = $1",
-            [receipt.id],
+            "UPDATE bank_receipts SET status = 'resolved', terminal_disposition = $2 WHERE id = $1",
+            [receipt.id, change.disposition === 'late-receipt-logged'],
           )
           await logEvent(
             db,
@@ -471,7 +485,8 @@ export class DepositService {
             change.disposition,
             change.reason,
           )
-          return publicDeposit(row)
+          await evaluateDeposit(db, actor.merchant_id, row.id)
+          return publicDeposit(await depositById(db, actor.merchant_id, row.id))
         }
         await this.checkReview(db, actor, row, change.version, lease)
         const expected =
@@ -482,20 +497,29 @@ export class DepositService {
           throw new ConflictException(
             'This disposition does not match the receipt',
           )
-        await db.query(
-          "UPDATE bank_receipts SET allocated_id = $2, status = 'matched' WHERE id = $1",
-          [receipt.id, row.id],
+        if (
+          receipt.bank_status !== 'booked' ||
+          receipt.bank_direction !== 'credit' ||
+          !receipt.reliable_identity ||
+          receipt.review_reason ||
+          receipt.allocated_id ||
+          receipt.iban !== row.iban ||
+          receipt.currency !== row.currency ||
+          (receipt.bank_account_id &&
+            receipt.bank_account_id !== row.receiving_account_id)
         )
-        return publicDeposit(
-          await transition(
-            db,
-            row,
-            'confirmed',
-            actor.email,
-            `${change.disposition}: ${change.reason}`,
-            'exception',
-          ),
+          throw new ConflictException('This transaction is no longer eligible')
+        const allocated = await db.query(
+          'SELECT 1 FROM bank_receipts WHERE allocated_id = $1',
+          [row.id],
         )
+        if (allocated.rowCount)
+          throw new ConflictException('This deposit already has an allocation')
+        const reason = `${change.disposition}: ${change.reason}`
+        await allocateReceipt(db, row, receipt, actor.email, 'manual', reason)
+        await transition(db, row, 'confirmed', actor.email, reason, 'exception')
+        await evaluateDeposit(db, actor.merchant_id, row.id)
+        return publicDeposit(await depositById(db, actor.merchant_id, row.id))
       }
       await this.checkReview(db, actor, row, change.version, lease)
       return publicDeposit(

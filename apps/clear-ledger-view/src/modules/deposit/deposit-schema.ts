@@ -26,6 +26,7 @@ const depositSchema = z.object({
   replacesDepositId: z.uuid().nullable(),
   failureReason: z.string().nullable(),
   confirmationKind: z.string().nullable(),
+  reconciliationStatus: z.string().optional(),
   reviewReady: z.boolean().optional(),
   lastUpdatedAt: timestamp.optional(),
   lastUpdatedBy: z.string().optional(),
@@ -50,7 +51,7 @@ export const depositsSchema = z.object({
   total: z.int(),
   counts: queuesSchema,
 })
-const receiptSchema = z.object({
+export const receiptSchema = z.object({
   reviewReason: z.string().nullable().optional(),
   id: z.uuid(),
   externalId: z.string(),
@@ -62,12 +63,100 @@ const receiptSchema = z.object({
   candidateId: z.uuid().nullable(),
   allocatedDepositId: z.uuid().nullable(),
   receivedAt: timestamp,
+  bankStatus: z.string().optional(),
+  direction: z.string().optional(),
+  source: z.string().optional(),
+  evidenceRevision: z.int().optional(),
+  reliableIdentity: z.boolean().optional(),
 })
 export const receiptsSchema = z.object({
   items: z.array(receiptSchema),
   hasNext: z.boolean(),
   simulationEnabled: z.boolean(),
 })
+const findingSchema = z.object({
+  assessment: z.string(),
+  summary: z.string(),
+  recommendation: z.string(),
+  evidence: z.array(z.object({ record: z.string(), version: z.string() })),
+})
+const investigationSchema = z.object({
+  id: z.uuid(),
+  status: z.string(),
+  evidenceVersion: z.string(),
+  usedAgent: z.boolean(),
+  dueAt: timestamp,
+  createdAt: timestamp,
+  result: findingSchema.nullable(),
+  trace: z
+    .array(z.object({ tool: z.string(), result: z.unknown() }))
+    .optional(),
+  evidence: z.unknown().optional(),
+})
+const reconciliationCaseSchema = z.object({
+  id: z.uuid(),
+  depositId: z.uuid().nullable(),
+  receiptId: z.uuid().nullable(),
+  reasons: z.array(z.string()),
+  evidenceVersion: z.string(),
+  resolvedAt: timestamp.nullable(),
+  evidence: z.object({
+    deposit: z.object({ reference: z.string() }).nullable(),
+    transactions: z.array(
+      z.object({
+        id: z.uuid(),
+        revision: z.int(),
+        amountMinor: z.string(),
+        currency,
+        bookingStatus: z.string(),
+        references: z.array(z.string()),
+        reviewReason: z.string().nullable(),
+      }),
+    ),
+  }),
+})
+export const reconciliationDetailSchema = reconciliationCaseSchema.extend({
+  investigations: z.array(investigationSchema),
+  hasMoreInvestigations: z.boolean().optional(),
+  revisions: z
+    .array(
+      z.object({
+        receiptId: z.uuid(),
+        revision: z.int(),
+        recordedAt: timestamp,
+        evidence: z.unknown(),
+      }),
+    )
+    .optional(),
+})
+export const reconciliationOverviewSchema = z.object({
+  cases: z.array(reconciliationCaseSchema),
+  deposits: z.array(
+    z.object({
+      id: z.uuid(),
+      version: z.int(),
+      reference: z.string(),
+      amountMinor: z.string(),
+      currency,
+      status: z.string(),
+      state: depositStateSchema,
+      receivingAccountId: z.uuid(),
+    }),
+  ),
+  transactions: z.array(
+    receiptSchema.extend({ receivingAccountId: z.uuid().nullable() }),
+  ),
+  hasNext: z.boolean(),
+  stats: z.object({
+    statuses: z.array(z.object({ status: z.string(), count: z.int() })),
+    exceptionReasons: z.array(z.object({ reason: z.string(), count: z.int() })),
+    activity: z.array(z.object({ action: z.string(), count: z.int() })),
+    unmatchedTransactions: z.int(),
+  }),
+})
+export type ReconciliationDetailData = z.infer<
+  typeof reconciliationDetailSchema
+>
 export const detailSchema = z.object({
   deposit: depositSchema,
   events: z.array(
@@ -89,6 +178,7 @@ export const detailSchema = z.object({
     }),
   ),
   receipts: z.array(receiptSchema),
+  reconciliation: reconciliationDetailSchema.nullable().optional(),
   lease: z
     .object({ owner: z.string(), mine: z.boolean(), expiresAt: timestamp })
     .nullable(),

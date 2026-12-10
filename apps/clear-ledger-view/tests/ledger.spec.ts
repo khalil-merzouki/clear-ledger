@@ -358,6 +358,143 @@ test('imports a simulated receipt, opens the linked deposit, and verifies an ove
   await expect(drawer.getByText('Confirmation · exception')).toBeVisible()
 })
 
+test('shows investigation evidence and verifies a manual reconciliation from the workspace', async ({
+  page,
+}) => {
+  await workspace(page)
+  const caseId = '11111111-4444-4444-8444-555555555555'
+  const exception = {
+    id: caseId,
+    depositId: id,
+    receiptId: null,
+    reasons: ['amount-discrepancy'],
+    evidenceVersion: 'version-1',
+    resolvedAt: null,
+    evidence: {
+      deposit: { reference: ref },
+      transactions: [
+        {
+          id: receiptId,
+          revision: 1,
+          amountMinor: '13000',
+          currency: 'CHF',
+          bookingStatus: 'booked',
+          references: [ref],
+          reviewReason: null,
+        },
+      ],
+    },
+  }
+  const bankTransaction = {
+    ...receipt,
+    source: 'plaid-sandbox',
+    bankStatus: 'booked',
+    reliableIdentity: true,
+    evidenceRevision: 1,
+    receivingAccountId: otherId,
+  }
+  await page.route(/\/api\/operations\/reconciliation\?/, (route) =>
+    route.fulfill({
+      json: {
+        cases: [exception],
+        deposits: [
+          {
+            id,
+            version: 1,
+            reference: ref,
+            amountMinor: '12500',
+            currency: 'CHF',
+            receivingAccountId: otherId,
+            status: 'review-required',
+            state: 'created',
+          },
+        ],
+        transactions: [bankTransaction],
+        hasNext: false,
+        stats: {
+          statuses: [{ status: 'review-required', count: 1 }],
+          exceptionReasons: [{ reason: 'amount-discrepancy', count: 1 }],
+          unmatchedTransactions: 1,
+          activity: [],
+        },
+      },
+    }),
+  )
+  await page.route('**/api/operations/reconciliation/' + caseId, (route) =>
+    route.fulfill({
+      json: {
+        ...exception,
+        investigations: [
+          {
+            id: otherId,
+            status: 'complete',
+            evidenceVersion: 'version-1',
+            usedAgent: true,
+            dueAt: recorded,
+            createdAt: recorded,
+            result: {
+              assessment: 'contradictory-evidence',
+              summary: 'The booked amount exceeds the expected amount.',
+              recommendation: 'review-transaction',
+              evidence: [{ record: receiptId, version: '1' }],
+            },
+            trace: [{ tool: 'search_bank_transactions', result: { count: 1 } }],
+          },
+        ],
+      },
+    }),
+  )
+  await page.route(/\/api\/operations\/receipts\?/, (route) =>
+    route.fulfill({
+      json: { items: [], hasNext: false, simulationEnabled: false },
+    }),
+  )
+  const updated = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      request.url().endsWith('/operations/deposit-changes'),
+  )
+  await page.route('**/api/operations/deposit-changes', (route) =>
+    route.fulfill({ json: {} }),
+  )
+  await page.goto('/reconciliation')
+  await page.getByRole('button', { name: 'Investigation details' }).click()
+  await expect(
+    page.getByText('The booked amount exceeds', { exact: false }),
+  ).toBeVisible()
+  await page.getByText('Tool execution history and evidence').click()
+  await expect(page.getByText('search bank transactions')).toBeVisible()
+  await page.getByRole('button', { name: 'Select deposit ' + ref }).click()
+  await page
+    .getByRole('button', {
+      name: 'Select bank transaction ' + receipt.externalId,
+    })
+    .click()
+  await page
+    .getByLabel('Reconciliation reason')
+    .fill('Merchant verified the incoming payment')
+  await page.getByRole('button', { name: 'Verify reconciliation' }).click()
+  const verification = page.getByRole('dialog', {
+    name: 'Verify your identity',
+  })
+  await verification.getByRole('button', { name: 'Send email code' }).click()
+  await verification.getByLabel('Email code').fill('123456')
+  await verification
+    .getByRole('button', { name: 'Verify and continue' })
+    .click()
+  expect((await updated).postDataJSON()).toMatchObject({
+    grant: 'verified',
+    change: {
+      action: 'reconcile-transaction',
+      depositId: id,
+      receiptId,
+      version: 1,
+      evidenceRevision: 1,
+      reason: 'Merchant verified the incoming payment',
+    },
+  })
+})
+
 test('protects administration screens from agents', async ({ page }) => {
   await workspace(page)
   await mockSession(page, demoSession)

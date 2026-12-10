@@ -1,3 +1,4 @@
+import { reconciliationMigration } from '../deposit/reconciliation-migration'
 import { depositMigration } from '../deposit/migration'
 import { Pool, type QueryResultRow } from 'pg'
 import {
@@ -42,6 +43,7 @@ const migrations = [
   ['0007-merchant-onboarding', merchantOnboardingMigration],
   ['0008-open-banking', openBankingMigration],
   ['0009-sandbox-demo-items', sandboxDemoMigration],
+  ['0010-deposit-reconciliation', reconciliationMigration],
 ] as const
 
 export const openIdentityDatabase = () =>

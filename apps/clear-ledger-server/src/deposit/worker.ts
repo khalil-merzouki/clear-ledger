@@ -1,3 +1,7 @@
+import {
+  dueInvestigations,
+  processReconciliationInvestigation,
+} from './reconciliation-investigations'
 import { Queue, Worker, type Job } from 'bullmq'
 import { z } from 'zod'
 import { redisConnection } from '../config'
@@ -12,6 +16,8 @@ import { createProofStorage, ProofService } from './proofs'
 import { ReconciliationService } from './reconciliation'
 
 const queueName = 'clearledger-deposits'
+const investigationQueueName = 'clearledger-reconciliation-investigations'
+const jobIdInput = z.object({ id: z.uuid() })
 type AvailableJob = { id: string; attempts: number; status: string }
 
 export async function dispatchDepositJobs(
@@ -50,7 +56,7 @@ export async function handleDepositJob(
   db: IdentityDatabase,
   queue: Pick<Queue, 'addBulk'>,
   proofs: Pick<ProofService, 'process'>,
-  receipts: Pick<ReconciliationService, 'process' | 'claims'>,
+  receipts: Pick<ReconciliationService, 'process' | 'claims' | 'checkDeposits'>,
   banking?: BankSync,
 ) {
   if (job.name === 'dispatch') {
@@ -61,7 +67,8 @@ export async function handleDepositJob(
     return
   }
   if (job.name === 'claims') return receipts.claims()
-  const { id } = z.object({ id: z.uuid() }).parse(job.data)
+  if (job.name === 'reconciliation-check') return receipts.checkDeposits()
+  const { id } = jobIdInput.parse(job.data)
   if (job.name === 'bank-sync') return banking?.sync(id)
   if (job.name === 'bank-remove') return banking?.remove(id)
   if (job.name === 'proof') return proofs.process(id)
@@ -78,10 +85,40 @@ export async function handleDepositJob(
   }
 }
 
+export async function handleInvestigationJob(
+  job: Pick<Job, 'name' | 'data'>,
+  db: IdentityDatabase,
+  queue: Pick<Queue, 'addBulk'>,
+) {
+  if (job.name === 'dispatch') {
+    const due = await dueInvestigations(db)
+    if (due.length)
+      await queue.addBulk(
+        due.map(({ id }) => ({
+          name: 'investigate',
+          data: { id },
+          opts: {
+            jobId: `reconciliation-investigation-${id}`,
+            removeOnComplete: true,
+            removeOnFail: true,
+          },
+        })),
+      )
+    return
+  }
+  if (job.name !== 'investigate')
+    throw new Error('Unsupported reconciliation investigation job')
+  const { id } = jobIdInput.parse(job.data)
+  return processReconciliationInvestigation(db, id)
+}
+
 export async function startDepositWorker() {
   const db = openIdentityDatabase()
   await migrateIdentity(db)
   const queue = new Queue(queueName, { connection: redisConnection() })
+  const investigationQueue = new Queue(investigationQueueName, {
+    connection: redisConnection(),
+  })
   const proofs = new ProofService(db, createProofStorage())
   const receipts = new ReconciliationService(db)
   const provider = createBankProvider()
@@ -95,7 +132,38 @@ export async function startDepositWorker() {
   worker.on('failed', (job) =>
     console.error('Deposit worker job failed', job?.name, job?.id),
   )
+  const investigationWorker = new Worker(
+    investigationQueueName,
+    (job) => handleInvestigationJob(job, db, investigationQueue),
+    { connection: redisConnection(), concurrency: 2 },
+  )
+  investigationWorker.on('error', () =>
+    console.error('Reconciliation investigation worker connection error'),
+  )
+  investigationWorker.on('failed', (job) =>
+    console.error(
+      'Reconciliation investigation job failed',
+      job?.name,
+      job?.id,
+    ),
+  )
   await Promise.all([
+    investigationQueue.upsertJobScheduler(
+      'reconciliation-investigation-dispatch',
+      { every: 5000 },
+      {
+        name: 'dispatch',
+        opts: { removeOnComplete: true, removeOnFail: true },
+      },
+    ),
+    queue.upsertJobScheduler(
+      'deposit-reconciliation-check',
+      { every: 60_000 },
+      {
+        name: 'reconciliation-check',
+        opts: { removeOnComplete: true, removeOnFail: true },
+      },
+    ),
     queue.upsertJobScheduler(
       'deposit-dispatch',
       { every: 5000 },
@@ -111,7 +179,7 @@ export async function startDepositWorker() {
     ),
   ])
   return async () => {
-    await worker.close()
-    await Promise.all([queue.close(), db.end()])
+    await Promise.all([worker.close(), investigationWorker.close()])
+    await Promise.all([queue.close(), investigationQueue.close(), db.end()])
   }
 }

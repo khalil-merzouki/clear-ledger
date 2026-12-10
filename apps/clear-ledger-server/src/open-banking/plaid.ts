@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { currencies } from '../merchant-configuration/schemas'
 import {
   BankProviderError,
-  type BankCredit,
+  type ImportedBankTransaction,
   type BankItem,
   type BankProvider,
   type SandboxBankProvider,
@@ -28,6 +28,9 @@ const transaction = z.object({
   transaction_id: optionalText,
   amount: z.number(),
   pending: z.boolean(),
+  pending_transaction_id: optionalText,
+  datetime: z.iso.datetime({ offset: true }).nullish(),
+  authorized_datetime: z.iso.datetime({ offset: true }).nullish(),
   date: z.iso.date(),
   iso_currency_code: optionalText,
   original_description: optionalText,
@@ -82,10 +85,10 @@ function providerError(response: Response, body: unknown) {
   return new BankProviderError('permanent')
 }
 
-function normalizeCredit(
+function normalizeTransaction(
   row: z.infer<typeof transaction>,
-): BankCredit | undefined {
-  if (row.pending || row.amount >= 0) return
+): ImportedBankTransaction | undefined {
+  if (row.amount >= 0) return
   const currency = z.enum(currencies).safeParse(row.iso_currency_code)
   const amount = Math.round(-row.amount * 100)
   if (
@@ -106,17 +109,22 @@ function normalizeCredit(
         (source) =>
           source
             ?.toUpperCase()
-            .match(/(?<![A-Z0-9])CL[0-9A-F]{24}(?![A-Z0-9])/g) ?? [],
+            .match(/(?<![A-Z0-9])CL[A-Z0-9]{23,25}(?![A-Z0-9])/g) ?? [],
       ),
     ),
   ]
-  if (!references.length) return
   return {
     id: row.transaction_id?.trim() || null,
     references,
+    reportedReference: row.payment_meta?.reference_number?.trim().slice(0, 120),
     amountMinor: amount,
     currency: currency.data,
     date: row.date,
+    timestamp: row.datetime ?? null,
+    authorizedAt: row.authorized_datetime ?? null,
+    pending: row.pending,
+    direction: 'credit',
+    pendingId: row.pending_transaction_id ?? undefined,
   }
 }
 
@@ -305,20 +313,21 @@ export class PlaidSandbox implements SandboxBankProvider {
       },
       pageResponse,
     )
-    const credits: BankCredit[] = []
-    // A changed record that is no longer an eligible credit invalidates any earlier page's copy.
+    const transactions: ImportedBankTransaction[] = []
+    const invalidated: string[] = []
     const removed = response.removed
       .filter((row) => row.account_id === account)
       .map((row) => row.transaction_id)
     for (const row of [...response.added, ...response.modified]) {
       if (row.account_id !== account) continue
-      const credit = normalizeCredit(row)
-      if (credit) credits.push(credit)
-      else if (row.transaction_id) removed.push(row.transaction_id)
+      const transaction = normalizeTransaction(row)
+      if (transaction) transactions.push(transaction)
+      else if (row.transaction_id) invalidated.push(row.transaction_id)
     }
     return {
-      credits,
+      transactions,
       removed,
+      invalidated,
       cursor: response.next_cursor,
       more: response.has_more,
       historyReady:

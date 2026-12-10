@@ -315,8 +315,9 @@ async function addReceipt(
   await db.query(
     `INSERT INTO bank_receipts
        (merchant_id, external_id, fingerprint, reference, iban, amount_minor,
-        currency, received_at, candidate_id, allocated_id, status, actor)
-     VALUES ($1, $2, $3, $4, $5, $6, 'USD', now() - interval '1 hour', $7, $8, $9, 'demo-simulator')`,
+        currency, received_at, candidate_id, allocated_id, status, actor, bank_references, allocated_revision)
+     VALUES ($1, $2, $3, $4, $5, $6, 'USD', (SELECT created_at FROM deposits WHERE id = $7), $7, $8, $9,
+       'demo-simulator', ARRAY[$4]::text[], CASE WHEN $8::uuid IS NOT NULL THEN 1 END)`,
     [
       data.merchantId,
       `DEMO-RECEIPT-${randomUUID()}`,
@@ -329,6 +330,11 @@ async function addReceipt(
       data.status,
     ],
   )
+  if (data.allocated)
+    await db.query(
+      "UPDATE deposits SET reconciliation_status = 'reconciled' WHERE id = $1",
+      [data.deposit.id],
+    )
 }
 
 async function deleteWorkspaceData(db: IdentityClient, merchantId: string) {

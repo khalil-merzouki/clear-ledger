@@ -71,7 +71,20 @@ export type DepositPolicy = {
   fx: { from: DepositCurrency; to: DepositCurrency }[]
 }
 type DepositDecision = { depositId: string; version: number; reason: string }
+type ReconciliationDecision = DepositDecision & {
+  receiptId: string
+  evidenceRevision: number
+}
+export type ReconciliationChange =
+  | (ReconciliationDecision & {
+      action: 'reconcile-transaction' | 'reverse-reconciliation'
+    })
+  | (ReconciliationDecision & {
+      action: 'record-late-payment'
+      disposition: 'refund-handled-externally' | 'other-external-resolution'
+    })
 export type DepositSensitive =
+  | ReconciliationChange
   | { action: 'dismiss-unmatched'; receiptId: string; reason: string }
   | { action: 'create-key'; label: string; scopes: DepositScope[] }
   | { action: 'rotate-key' | 'revoke-key'; keyId: string }

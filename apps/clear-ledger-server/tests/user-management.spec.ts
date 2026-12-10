@@ -1,3 +1,6 @@
+import { investigateWithAgent } from '../src/deposit/reconciliation-agent'
+import { processReconciliationInvestigation } from '../src/deposit/reconciliation-investigations'
+import { reconciliationMigration } from '../src/deposit/reconciliation-migration'
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
 import {
   openBankingMigration,
@@ -29,7 +32,11 @@ import {
   type SensitiveChange,
 } from '../src/deposit/schemas'
 import { depositById, type ReceiptRow } from '../src/deposit/store'
-import { dispatchDepositJobs, handleDepositJob } from '../src/deposit/worker'
+import {
+  dispatchDepositJobs,
+  handleDepositJob,
+  handleInvestigationJob,
+} from '../src/deposit/worker'
 import { assessProof } from '../src/deposit/proof-assessment'
 import { depositMigration } from '../src/deposit/migration'
 import { demoMigration } from '../src/demo/migration'
@@ -202,7 +209,8 @@ test.beforeEach(async () => {
       sql === demoMigration ||
       sql === currencyReceivingAccountMigration ||
       sql === openBankingMigration ||
-      sql === sandboxDemoMigration
+      sql === sandboxDemoMigration ||
+      sql === reconciliationMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
@@ -1844,7 +1852,7 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
       iban: deposit.instructions.iban,
       amount: '125',
       currency: 'EUR',
-      receivedAt: '2026-11-26T10:00:00Z',
+      receivedAt: new Date().toISOString(),
     }
     await expect(
       app.merchantApi.simulate(machine(key.secret), receipt),
@@ -1883,13 +1891,17 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
     })
     await app.reconciliation.process(late.id)
     const confirmed = await app.operations.detail(admin.request(), deposit.id)
-    expect(confirmed.receipts[0]).toMatchObject({ status: 'late' })
+    expect(
+      confirmed.receipts.find((item) => item.id === late.id),
+    ).toMatchObject({ status: 'mismatch' })
+    expect(confirmed.deposit.reconciliationStatus).toBe('review-required')
+    expect(confirmed.reconciliation?.reasons).toContain('competing-credit')
     await app.verified({
       action: 'resolve-receipt',
       depositId: deposit.id,
       version: confirmed.deposit.version,
       receiptId: late.id,
-      disposition: 'late-receipt-logged',
+      disposition: 'mismatch-dismissed',
       reason: 'Reported duplicate payment',
     })
     const short = await create('order-short')
@@ -1898,6 +1910,7 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
       externalId: 'bank-3',
       reference: short.instructions.reference,
       amount: '120',
+      receivedAt: new Date().toISOString(),
     })
     await app.reconciliation.process(discrepancy.id)
     const review = await app.operations.lease(admin.request(), short.id, {
@@ -2001,7 +2014,7 @@ test('routes converted EUR fallback receipts through the existing FX policy', as
         currency: 'EUR',
         amount: '100',
         executedRate: '1.25',
-        receivedAt: '2026-11-26T10:00:00Z',
+        receivedAt: new Date().toISOString(),
       })
       await app.reconciliation.process(receipt.id)
       return app.operations.detail(admin.request(), deposit.id)
@@ -2062,6 +2075,16 @@ test('documented fee and FX exceptions are exact and cannot combine automaticall
     received_at: new Date(),
     fingerprint: 'fixture',
     status: 'pending',
+    bank_status: 'booked',
+    bank_direction: 'credit',
+    bank_references: [created.instructions.reference],
+    bank_date: null,
+    bank_timestamp: null,
+    bank_authorized_at: null,
+    reliable_identity: true,
+    evidence_revision: 1,
+    allocated_revision: null,
+    provider_item_id: null,
   }
   expect(classifyReceipt(deposit, receipt, policy)).toBe('fee')
   expect(
@@ -2662,7 +2685,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   const imported = await db.query<{ id: string; status: string }>(
     'SELECT id, status FROM bank_receipts',
   )
-  expect(imported.rows).toHaveLength(3)
+  expect(imported.rows).toHaveLength(5)
   for (const receipt of imported.rows) {
     if (receipt.status === 'pending') await job('receipt', receipt.id)
   }
@@ -2712,7 +2735,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   })
   await job('bank-sync')
   expect(requests.at(-1)).toBe('saved-cursor')
-  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(5)
 
   consentLost = true
   await due()
@@ -2729,7 +2752,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
     publicToken: 'new-public-token',
   })
   await job('bank-sync')
-  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(6)
 
   await api.disconnect(admin.request(), accountId, {
     grant: await bankGrant(admin, accountId, 'disconnect'),
@@ -2753,7 +2776,264 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   await db.query('UPDATE bank_connection_removals SET due_at = now()')
   for (const { id } of removal.rows) await job('bank-remove', id)
   expect((await api.list(admin.request())).accounts[0].revocation).toBeNull()
-  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(6)
+})
+
+test('holds competing credits across pages, investigates a version once, and flags and reverses a removed allocation', async () => {
+  const { admin, app, accountId, create } = await setupBanking()
+  const competing = await create('competing-credit')
+  const funded = await create('removed-credit')
+  const missing = await create('missing-credit')
+  const merchant = app.session.merchant_id
+  await db.query(
+    "UPDATE deposits SET created_at = now() - interval '8 days' WHERE id = $1",
+    [missing.id],
+  )
+  let remove = false
+  const plaid = sandboxProvider((path, payload) => {
+    switch (path) {
+      case '/link/token/create':
+        return Response.json({ link_token: 'sandbox-link' })
+      case '/item/public_token/exchange':
+        return Response.json({
+          item_id: 'sandbox-item',
+          access_token: 'sandbox-access',
+        })
+      case '/auth/get':
+        return authAccounts()
+      case '/transactions/sync': {
+        if (!payload.cursor)
+          return ledgerPage(
+            [sandboxCredit(competing.instructions.reference, 'first')],
+            'one',
+            true,
+          )
+        if (payload.cursor === 'one')
+          return ledgerPage(
+            [
+              sandboxCredit(competing.instructions.reference, 'second'),
+              sandboxCredit(funded.instructions.reference, 'funded'),
+              sandboxCredit('', 'blank-reference'),
+            ],
+            'two',
+          )
+        return Response.json({
+          added: [],
+          modified: [],
+          removed: remove
+            ? [{ account_id: 'p-account', transaction_id: 'funded' }]
+            : [],
+          next_cursor: 'two',
+          has_more: false,
+          transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE',
+        })
+      }
+      default:
+        throw new Error('Unexpected Plaid request ' + path)
+    }
+  })
+  const api = new OpenBankingController(new BankConnections(db, plaid), service)
+  const attempt = await api.begin(admin.request(), accountId, {
+    action: 'connect',
+    grant: await bankGrant(admin, accountId, 'connect'),
+  })
+  await api.complete(admin.request(), accountId, {
+    attemptId: attempt.attemptId,
+    publicToken: 'public-token',
+  })
+  const bank = new BankSync(db, plaid)
+  async function sync() {
+    await db.query(
+      'UPDATE bank_connections SET next_sync_at = now() WHERE account_id = $1',
+      [accountId],
+    )
+    await bank.sync(accountId)
+  }
+  await sync()
+  expect(await depositById(db, merchant, competing.id)).toMatchObject({
+    state: 'created',
+    reconciliation_status: 'review-required',
+  })
+  expect(await depositById(db, merchant, funded.id)).toMatchObject({
+    state: 'confirmed',
+    reconciliation_status: 'reconciled',
+  })
+  const overview = await app.operations.reconciliationOverview(
+    admin.request(),
+    {},
+  )
+  const ambiguity = overview.cases.find(
+    (entry) => entry.depositId === competing.id,
+  )
+  if (!ambiguity) throw new Error('Missing competing credit case')
+  expect(ambiguity.reasons).toEqual(['ambiguous-match'])
+  expect(
+    overview.cases.find((entry) => entry.depositId === missing.id)?.reasons,
+  ).toEqual(['funds-missing'])
+  expect(overview.transactions).toContainEqual(
+    expect.objectContaining({ reference: '', bankStatus: 'booked' }),
+  )
+  const firstVersion = await app.operations.reconciliationDetails(
+    admin.request(),
+    ambiguity.id,
+  )
+  expect(firstVersion.investigations).toHaveLength(1)
+  const jobs: { name: string; data: { id: string } }[] = []
+  await handleInvestigationJob({ name: 'dispatch', data: {} }, db, {
+    async addBulk(entries: typeof jobs) {
+      jobs.push(...entries)
+      return []
+    },
+  })
+  expect(jobs).toContainEqual(
+    expect.objectContaining({
+      name: 'investigate',
+      data: { id: firstVersion.investigations[0].id },
+    }),
+  )
+
+  await sync()
+  expect(
+    (await app.operations.reconciliationDetails(admin.request(), ambiguity.id))
+      .investigations,
+  ).toHaveLength(1)
+
+  const keys = ['OPENAI_RECONCILIATION_MODEL', 'OPENAI_API_KEY'] as const
+  const previous = keys.map((name) => [name, process.env[name]] as const)
+  process.env.OPENAI_RECONCILIATION_MODEL = 'test-model'
+  process.env.OPENAI_API_KEY = 'test-key'
+  try {
+    let calls = 0
+    const id = String(firstVersion.investigations[0].id)
+    await processReconciliationInvestigation(
+      db,
+      id,
+      (database, tenant, evidence, version, audit) =>
+        investigateWithAgent(
+          database,
+          tenant,
+          evidence,
+          version,
+          audit,
+          async (_url, init) => {
+            const input = JSON.parse(String(init?.body)) as {
+              store: boolean
+              input: unknown[]
+            }
+            expect(input.store).toBe(false)
+            calls++
+            if (calls === 1)
+              return Response.json({
+                output: [
+                  {
+                    type: 'function_call',
+                    name: 'get_deposit',
+                    call_id: 'deposit-facts',
+                    arguments: '{}',
+                  },
+                ],
+              })
+            expect(input.input).toContainEqual(
+              expect.objectContaining({
+                type: 'function_call_output',
+                call_id: 'deposit-facts',
+              }),
+            )
+            return Response.json({
+              output: [
+                {
+                  type: 'message',
+                  content: [
+                    {
+                      type: 'output_text',
+                      text: JSON.stringify({
+                        assessment: 'contradictory-evidence',
+                        summary: 'Two booked credits match the deposit.',
+                        recommendation: 'review-duplicate',
+                        evidence: [{ record: competing.id, version }],
+                      }),
+                    },
+                  ],
+                },
+              ],
+            })
+          },
+        ),
+    )
+    expect(calls).toBe(2)
+    const details = await app.operations.reconciliationDetails(
+      admin.request(),
+      ambiguity.id,
+    )
+    expect(details.investigations[0]).toMatchObject({
+      status: 'complete',
+      usedAgent: true,
+      trace: [expect.objectContaining({ tool: 'get_deposit' })],
+      result: { recommendation: 'review-duplicate' },
+    })
+    await app.operations.investigate(admin.request(), ambiguity.id)
+    await expect(
+      app.operations.investigate(admin.request(), ambiguity.id),
+    ).rejects.toThrow('already pending')
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+
+  const competingDeposit = await app.operations.detail(
+    admin.request(),
+    competing.id,
+  )
+  const candidate = competingDeposit.receipts[0]
+  expect(
+    await app.verified({
+      action: 'reconcile-transaction',
+      depositId: competing.id,
+      version: competingDeposit.deposit.version,
+      receiptId: candidate.id,
+      evidenceRevision: candidate.evidenceRevision,
+      reason: 'Reviewed the original transfer details',
+    }),
+  ).toMatchObject({ state: 'created', reconciliationStatus: 'review-required' })
+
+  remove = true
+  await sync()
+  const disputed = await app.operations.detail(admin.request(), funded.id)
+  const receipt = disputed.receipts.find(
+    (entry) => entry.allocatedDepositId === funded.id,
+  )
+  if (!receipt) throw new Error('Missing reserved allocation')
+  expect(disputed.deposit).toMatchObject({
+    state: 'confirmed',
+    reconciliationStatus: 'review-required',
+  })
+  expect(disputed.reconciliation?.reasons).toEqual(['transaction-removed'])
+  expect(receipt.bankStatus).toBe('removed')
+  expect(
+    await app.verified({
+      action: 'reverse-reconciliation',
+      depositId: funded.id,
+      version: disputed.deposit.version,
+      receiptId: receipt.id,
+      evidenceRevision: receipt.evidenceRevision,
+      reason: 'The booked credit was removed',
+    }),
+  ).toMatchObject({ state: 'confirmed' })
+  await sync()
+  expect(
+    (await app.operations.detail(admin.request(), funded.id)).receipts.find(
+      (entry) => entry.id === receipt.id,
+    ),
+  ).toMatchObject({
+    allocatedDepositId: null,
+    bankStatus: 'removed',
+  })
+  expect(
+    (await app.operations.reconciliationOverview(admin.request(), {})).stats
+      .activity,
+  ).toContainEqual({ action: 'reconciliation-reversed', count: 1 })
 })
 
 test('rejects mismatched consent, enforces tenant and role boundaries, and discards results from a disconnected run', async () => {

@@ -1,4 +1,18 @@
 import {
+  reconciliationException,
+  reconciliationOverview,
+} from './reconciliation-read'
+import { reconciliationOperatorChange } from './reconciliation-operator'
+import { requestReconciliationInvestigation } from './reconciliation-investigations'
+import {
+  evaluateDeposit,
+  lockReconciliation,
+  recordReceiptRevision,
+  recordException,
+  receiptEvidence,
+} from './reconciliation-engine'
+export { classifyReceipt } from './reconciliation-rules'
+import {
   ConflictException,
   Inject,
   Injectable,
@@ -17,13 +31,16 @@ import {
   type Session,
 } from '../user-management/identity-store'
 import { digest } from '../user-management/security'
-import type { DepositPolicy, ReceiptInput, SensitiveChange } from './schemas'
+import type {
+  ReceiptInput,
+  ReconciliationChange,
+  ReconciliationFilter,
+  SensitiveChange,
+} from './schemas'
 import {
-  isOpen,
   logEvent,
   principalLock,
   publicReceipt,
-  readPolicy,
   simulationEnabled,
   transition,
   type DepositRow,
@@ -31,49 +48,29 @@ import {
   type ReceiptRow,
 } from './store'
 
-export function classifyReceipt(
-  deposit: DepositRow,
-  receipt: ReceiptRow,
-  policy: DepositPolicy,
-) {
-  if (receipt.review_reason) return 'mismatch'
-  if (!isOpen(deposit.state)) return 'late'
-  if (deposit.iban !== receipt.iban) return 'mismatch'
-  if (
-    receipt.bank_account_id &&
-    deposit.receiving_account_id !== receipt.bank_account_id
-  )
-    return 'mismatch'
-  const expected = BigInt(deposit.amount_minor)
-  const received = BigInt(receipt.amount_minor)
-  const fee = BigInt(receipt.fee_minor ?? 0)
-  if (deposit.currency !== receipt.currency) {
-    const allowed = policy.fx.some(
-      ({ from, to }) => from === receipt.currency && to === deposit.currency,
-    )
-    if (!allowed || !receipt.fx_rate || fee > 0) return 'mismatch'
-    const [whole, fraction = ''] = receipt.fx_rate.split('.')
-    const divisor = 10n ** BigInt(fraction.length)
-    const converted =
-      (received * BigInt(whole + fraction) + divisor / 2n) / divisor
-    return converted === expected ? 'fx' : 'mismatch'
-  }
-  if (received === expected) return 'exact'
-  if (received > expected) return 'overpayment'
-  const limit = BigInt(policy.fees[deposit.currency] ?? 0)
-  if (
-    fee > 0n &&
-    fee <= limit &&
-    received + fee === expected &&
-    !receipt.fx_rate
-  )
-    return 'fee'
-  return 'shortfall'
-}
-
 @Injectable()
 export class ReconciliationService {
   constructor(@Inject(DATABASE) private readonly db: IdentityDatabase) {}
+
+  overview(session: Session, filter: ReconciliationFilter) {
+    return reconciliationOverview(this.db, session.merchant_id, filter)
+  }
+
+  exception(session: Session, id: string, page = 1) {
+    return reconciliationException(this.db, session, id, page)
+  }
+
+  investigate(session: Session, id: string) {
+    return requestReconciliationInvestigation(this.db, session, id)
+  }
+
+  applyOperatorChange(
+    session: Session,
+    change: ReconciliationChange,
+    grant: string,
+  ) {
+    return reconciliationOperatorChange(this.db, session, change, grant)
+  }
 
   async submit(
     actor: { key: Principal } | { session: Session },
@@ -95,12 +92,13 @@ export class ReconciliationService {
         merchant = user.merchant_id
         author = user.email
       }
+      await lockReconciliation(db, merchant)
       const fingerprint = digest(JSON.stringify(input))
       const inserted = await db.query<ReceiptRow>(
         `
         INSERT INTO bank_receipts (merchant_id, external_id, fingerprint, reference, iban, amount_minor,
-          currency, fee_minor, fx_rate, received_at, status, actor)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11)
+          currency, fee_minor, fx_rate, received_at, status, actor, bank_references)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,ARRAY[$4]::text[])
         ON CONFLICT (merchant_id, external_id) DO NOTHING RETURNING *
       `,
         [
@@ -118,6 +116,7 @@ export class ReconciliationService {
         ],
       )
       if (inserted.rows[0]) {
+        await recordReceiptRevision(db, inserted.rows[0])
         await logEvent(
           db,
           merchant,
@@ -163,6 +162,7 @@ export class ReconciliationService {
       const actor = await lockSession(db, session)
       if (actor.is_demo) throw forbidden()
       if (actor.role === 'agent') throw forbidden()
+      await lockReconciliation(db, actor.merchant_id)
       await checkGrant(
         db,
         grant,
@@ -171,8 +171,11 @@ export class ReconciliationService {
       )
       const result = await db.query<ReceiptRow>(
         `
-        UPDATE bank_receipts SET status = 'resolved' WHERE merchant_id = $1 AND id = $2 AND status = 'unmatched'
-        RETURNING *
+        UPDATE bank_receipts r SET status = 'resolved' WHERE merchant_id = $1 AND id = $2 AND allocated_id IS NULL
+          AND (status = 'unmatched' OR (status = 'mismatch' AND EXISTS (
+            SELECT 1 FROM reconciliation_exceptions e WHERE e.receipt_id = r.id AND e.resolved_at IS NULL
+          )))
+        RETURNING r.*
       `,
         [actor.merchant_id, change.receiptId],
       )
@@ -186,6 +189,27 @@ export class ReconciliationService {
         'receipt-dismissed',
         `${change.receiptId}: ${change.reason}`,
       )
+      await recordException(
+        db,
+        actor.merchant_id,
+        { receiptId: change.receiptId },
+        {
+          reasons: [],
+          deposit: null,
+          transactions: [receiptEvidence(result.rows[0])],
+          policy: null,
+        },
+      )
+      const affected = await db.query<{ id: string }>(
+        'SELECT id FROM deposits WHERE merchant_id = $1 AND (id = $2 OR transfer_reference = ANY($3::text[]))',
+        [
+          actor.merchant_id,
+          result.rows[0].candidate_id,
+          result.rows[0].bank_references,
+        ],
+      )
+      for (const { id } of affected.rows)
+        await evaluateDeposit(db, actor.merchant_id, id)
       return publicReceipt(result.rows[0])
     })
   }
@@ -218,65 +242,55 @@ export class ReconciliationService {
 
   async process(id: string) {
     return transaction(this.db, async (db) => {
-      const result = await db.query<ReceiptRow>(
+      const probe = await db.query<{ merchant_id: string }>(
+        'SELECT merchant_id FROM bank_receipts WHERE id = $1 AND status = $2',
+        [id, 'pending'],
+      )
+      if (!probe.rows[0]) return
+      const merchant = probe.rows[0].merchant_id
+      await lockReconciliation(db, merchant)
+      const {
+        rows: [receipt],
+      } = await db.query<ReceiptRow>(
         "SELECT * FROM bank_receipts WHERE id = $1 AND status = 'pending' FOR UPDATE",
         [id],
       )
-      const receipt = result.rows[0]
       if (!receipt) return
-      const deposits = await db.query<DepositRow>(
-        'SELECT * FROM deposits WHERE merchant_id = $1 AND transfer_reference = $2 FOR UPDATE',
-        [receipt.merchant_id, receipt.reference],
+      const deposits = await db.query<{ id: string }>(
+        'SELECT id FROM deposits WHERE merchant_id = $1 AND transfer_reference = $2',
+        [merchant, receipt.reference],
       )
-      const row = deposits.rows[0]
-      if (!row) {
-        await db.query(
-          "UPDATE bank_receipts SET status = 'unmatched' WHERE id = $1",
-          [id],
-        )
+      for (const deposit of deposits.rows)
+        await evaluateDeposit(db, merchant, deposit.id)
+      await db.query(
+        "UPDATE bank_receipts SET status = 'unmatched' WHERE id = $1 AND status = 'pending'",
+        [id],
+      )
+      if (!deposits.rowCount)
         await logEvent(
           db,
-          receipt.merchant_id,
+          merchant,
           null,
           'reconciliation',
           'receipt-unmatched',
           id,
         )
-        return
-      }
-      const match = classifyReceipt(
-        row,
-        receipt,
-        await readPolicy(db, row.merchant_id),
-      )
-      if (match === 'exact' || match === 'fee' || match === 'fx') {
-        await db.query(
-          "UPDATE bank_receipts SET status = 'matched', candidate_id = $2, allocated_id = $2 WHERE id = $1",
-          [receipt.id, row.id],
-        )
-        await transition(
-          db,
-          row,
-          'confirmed',
-          'reconciliation',
-          `${match} receipt ${receipt.external_id}`,
-          match,
-        )
-        return
-      }
-      await db.query(
-        'UPDATE bank_receipts SET status = $3, candidate_id = $2 WHERE id = $1',
-        [receipt.id, row.id, match],
-      )
-      await logEvent(
-        db,
-        row.merchant_id,
-        row.id,
-        'reconciliation',
-        `receipt-${match}`,
-        receipt.external_id,
-      )
     })
+  }
+
+  async checkDeposits() {
+    const due = await this.db.query<{ id: string; merchant_id: string }>(
+      `SELECT id, merchant_id FROM deposits d
+       WHERE (reconciliation_checked_at IS NULL OR reconciliation_checked_at <= now() - interval '1 minute')
+          AND (state NOT IN ('failed','rejected') OR reconciliation_status NOT IN ('unreconciled','reconciled')
+            OR EXISTS (SELECT 1 FROM bank_receipts r WHERE r.candidate_id = d.id AND r.status NOT IN ('matched','resolved')))
+       ORDER BY reconciliation_checked_at NULLS FIRST, id LIMIT 100`,
+    )
+    for (const deposit of due.rows)
+      await transaction(this.db, async (db) => {
+        await lockReconciliation(db, deposit.merchant_id)
+        await evaluateDeposit(db, deposit.merchant_id, deposit.id)
+      })
   }
 
   async claims() {

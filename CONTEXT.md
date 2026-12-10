@@ -28,11 +28,44 @@ Customer-submitted evidence about a transfer, such as a receipt. _Avoid_ bank re
 **Pre-confirmation**  
 Provisional acceptance following eligible proof review, before bank reconciliation.
 
+**Deposit approval**\
+The merchant's decision to accept a deposit. Approval can follow verified bank evidence or an authorized operator decision.
+
 **Bank receipt**  
-A record of an incoming bank transfer used for reconciliation. The MVP uses simulated receipts.
+A record of an incoming bank transfer used as reconciliation evidence. Simulated receipts represent synthetic transfers.
+
+**Imported bank transaction**\
+A transaction reported by a bank for a receiving account, which may have no known deposit. It can provide evidence of an incoming transfer or a reversal.
+
+**Unmatched bank transaction**\
+An imported credit with no active reconciliation allocation and no recorded disposition. It can remain available for review without an open exception.
+
+**Bank coverage**\
+The period for which a completed bank sync supplies transaction evidence for a receiving account.
 
 **Reconciliation**  
-The process of matching a bank receipt to a deposit using its reference, receiving account, amount, and currency.
+The process of establishing which incoming transfer funded a deposit. The reconciliation outcome is recorded independently of deposit approval.
+
+**Reconciliation allocation**\
+The link assigning a booked incoming transfer to a deposit. Each deposit and each bank transaction can have at most one active allocation.
+
+**Awaiting funds**\
+A reconciliation status for a deposit within its payment window whose receiving account has sufficient bank coverage and whose available evidence shows no actionable discrepancy.
+
+**Evidence unavailable**\
+A reconciliation status for a deposit whose bank feed lacks the coverage needed to determine whether funds arrived.
+
+**Actionable reconciliation exception**\
+A reconciliation case requiring investigation because the available bank evidence raises a discrepancy, or because sufficiently current bank evidence shows no eligible booked credit when the payment window ends.
+
+**Reconciliation reversal**\
+An authorized operator's decision to end an active allocation and record the reason. A bank reversal concerns the underlying transfer and can trigger review of the allocation.
+
+**Late-payment disposition**\
+The operator's recorded decision about a credit received against a failed or rejected deposit, such as a refund handled outside ClearLedger.
+
+**Reconciliation investigation**\
+A review of the evidence for an actionable reconciliation exception. It records findings and recommends a next action for operator review.
 
 **Claim**  
 A recovery case for a pre-confirmed deposit still unreconciled after the claim window. The deposit has the `to-claim` status.
