@@ -8,7 +8,7 @@ import { DepositDetail } from './DepositDetail'
 import { currencies, decisionSchema, receiptsSchema } from './deposit-schema'
 import { useDepositUpdates } from './deposit-store'
 import { formatDate, formatMoney } from './deposits'
-import { BankConnectionsOverview } from '../merchant-configuration/open-banking'
+import { BankConnectionsOverview } from './BankConnectionsOverview'
 
 const decimal = z.string().regex(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/)
 const receiptForm = z.object({

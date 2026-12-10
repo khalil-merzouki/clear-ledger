@@ -2644,6 +2644,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   expect((await api.list(admin.request())).accounts[0]).toMatchObject({
     status: 'connected',
     lastSyncAt: null,
+    nextCheckAt: expect.any(Date),
     syncDelayed: true,
   })
   expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(0)
@@ -2655,6 +2656,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   expect((await api.list(admin.request())).accounts[0]).toMatchObject({
     status: 'connected',
     lastSyncAt: expect.any(Date),
+    nextCheckAt: expect.any(Date),
     syncDelayed: false,
   })
   const imported = await db.query<{ id: string; status: string }>(
@@ -2697,6 +2699,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   expect(requests.at(-1)).toBe('saved-cursor')
   expect((await api.list(admin.request())).accounts[0]).toMatchObject({
     status: 'reconnect-required',
+    nextCheckAt: null,
     active: false,
   })
   consentLost = false
@@ -2733,6 +2736,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   })
   expect((await api.list(admin.request())).accounts[0]).toMatchObject({
     status: 'disconnected',
+    nextCheckAt: null,
     revocation: 'pending',
   })
   const priorRequests = requests.length

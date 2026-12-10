@@ -112,6 +112,7 @@ export class BankConnections {
       active: boolean
       status: Status | 'awaiting-consent'
       lastSyncAt: Date | null
+      nextCheckAt: Date | null
       syncDelayed: boolean
       revocation: 'pending' | 'bank-action' | null
     }>(
@@ -119,6 +120,9 @@ export class BankConnections {
         CASE WHEN c.attempt_expires_at > now() THEN 'awaiting-consent'
           ELSE coalesce(c.status, 'disconnected') END AS status,
         c.last_sync_at AS "lastSyncAt",
+        CASE WHEN c.status = 'connected'
+          AND (c.attempt_expires_at IS NULL OR c.attempt_expires_at <= now())
+          THEN c.next_sync_at END AS "nextCheckAt",
         coalesce(c.status = 'connected' AND c.failures > 0, false) AS "syncDelayed",
         CASE WHEN r.bank_action THEN 'bank-action' WHEN r.pending THEN 'pending' END AS revocation
       FROM receiving_accounts a

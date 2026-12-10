@@ -450,7 +450,94 @@ test('handles Plaid Link failures, resumes Spanish bank consent, and disconnects
   )
   await page.goto('/reconciliation')
   const overview = page.getByRole('region', { name: 'Bank connections' })
-  await expect(overview.getByText('Reconnect required')).toBeVisible()
-  await expect(overview.getByText('Revoke access at the bank.')).toBeVisible()
-  await expect(overview.getByRole('button')).toHaveCount(0)
+  await expect(
+    overview
+      .getByText('Reconnect required', { exact: true })
+      .filter({ visible: true }),
+  ).toBeVisible()
+  await overview.getByRole('button', { name: /Sync details for/ }).click()
+  const details = overview.getByRole('region', { name: 'Sync details' })
+  await expect(details.getByText('Reconnect required')).toBeVisible()
+  await expect(details.getByText('Revoke access at the bank.')).toBeVisible()
+  await expect(overview.getByRole('button')).toHaveCount(1)
+})
+
+test('shows per-account sync dates and retry details in Reconciliation', async ({
+  page,
+}) => {
+  const lastSyncAt = '2026-01-02T09:00:00Z'
+  const nextCheckAt = '2099-01-02T15:00:00Z'
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockSession(page, demoSession)
+  await page.route('**/api/operations/receipts?*', (route) =>
+    route.fulfill({
+      json: { items: [], hasNext: false, simulationEnabled: false },
+    }),
+  )
+  const connected = {
+    currency: 'EUR',
+    lastFour: '0001',
+    active: true,
+    status: 'connected',
+    lastSyncAt,
+    nextCheckAt,
+    syncDelayed: false,
+    revocation: null,
+  }
+  await page.route('**/api/open-banking', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        accounts: [
+          { ...connected, id: account.id, label: 'EUR collections' },
+          {
+            ...connected,
+            id: backup.id,
+            label: 'EUR backup',
+            lastSyncAt: null,
+            nextCheckAt: lastSyncAt,
+            syncDelayed: true,
+          },
+        ],
+      },
+    }),
+  )
+
+  await page.goto('/reconciliation')
+  const overview = page.getByRole('region', { name: 'Bank connections' })
+  const healthy = overview.getByRole('button', {
+    name: 'Sync details for EUR collections',
+  })
+  const details = overview.getByRole('region', { name: 'Sync details' })
+  await expect(overview.getByText('Last synced', { exact: true })).toBeVisible()
+  await expect(overview.locator('time:visible')).toHaveAttribute(
+    'datetime',
+    lastSyncAt,
+  )
+  await expect(healthy).toHaveAttribute('data-warning', 'false')
+  await expect(details).toHaveCount(0)
+
+  await healthy.click()
+  await expect(healthy).toHaveAttribute('aria-expanded', 'true')
+  await expect(details.getByText('Next scheduled check')).toBeVisible()
+  await expect(details.locator('time').last()).toHaveAttribute(
+    'datetime',
+    nextCheckAt,
+  )
+  await expect(details.getByText(/Time zone ·/)).toBeVisible()
+  await expect(details).toBeInViewport()
+  await page.keyboard.press('Escape')
+  await expect(details).toHaveCount(0)
+  await expect(healthy).toBeFocused()
+
+  const warning = overview.getByRole('button', {
+    name: 'Sync details for EUR backup (sync delayed)',
+  })
+  await expect(warning).toHaveAttribute('data-warning', 'true')
+  await warning.click()
+  await expect(details.getByText('No completed sync yet')).toBeVisible()
+  await expect(details.getByText('Next retry')).toBeVisible()
+  await expect(details.getByText('Due now')).toBeVisible()
+  await overview.getByRole('heading', { name: 'Bank connections' }).click()
+  await expect(details).toHaveCount(0)
 })

@@ -17,7 +17,8 @@ const accountSchema = z.object({
     'connected',
     'reconnect-required',
   ]),
-  lastSyncAt: z.string().nullable(),
+  lastSyncAt: z.iso.datetime({ offset: true }).nullable(),
+  nextCheckAt: z.iso.datetime({ offset: true }).nullable().default(null),
   syncDelayed: z.boolean(),
   revocation: z.enum(['pending', 'bank-action']).nullable(),
 })
@@ -30,11 +31,11 @@ const savedLink = linkSchema.extend({
   accountId: z.uuid(),
   merchantId: z.uuid(),
 })
-type Account = z.infer<typeof accountSchema>
+export type Account = z.infer<typeof accountSchema>
 type Link = z.infer<typeof savedLink>
 export type BankAction = 'connect' | 'reconnect' | 'disconnect'
 
-const statusNames: Record<Account['status'], string> = {
+export const statusNames: Record<Account['status'], string> = {
   disconnected: 'Disconnected',
   'awaiting-consent': 'Awaiting bank consent',
   connected: 'Connected',
@@ -342,38 +343,4 @@ export function useManageBankConnection(
       </>
     ),
   }
-}
-
-export function BankConnectionsOverview({ enabled }: { enabled: boolean }) {
-  const { available, accounts, stale } = useBankConnections(enabled)
-  if (!available || !accounts.length) return null
-  return (
-    <section
-      className="configuration-panel"
-      aria-labelledby="bank-connection-heading"
-    >
-      <h2 id="bank-connection-heading">Bank connections</h2>
-      <p>Plaid Sandbox</p>
-      {stale && (
-        <p role="status">Bank connection status is temporarily unavailable.</p>
-      )}
-      <ul className="configuration-list">
-        {accounts.map((account) => (
-          <li key={account.id}>
-            <div className="configuration-item">
-              <span>
-                <strong>
-                  {account.label ?? `Account ending ${account.lastFour}`}
-                </strong>
-                {' · '}
-                {account.currency}
-                {!account.active && ' · Retired'}
-              </span>
-              <BankStatus account={account} />
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
 }
