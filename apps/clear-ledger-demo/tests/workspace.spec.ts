@@ -54,7 +54,10 @@ test.beforeAll(async () => {
       }
     } else if (path === accountsPath + '/' + itemId + '/transactions') {
       response = { requestId: 'plaid-request', syncRequested: true }
-      confirmed = true
+      confirmed =
+        (call.body as { description?: string }).description?.startsWith(
+          reference,
+        ) ?? false
     } else if (path === depositPath || path === depositPath + '/' + depositId) {
       response = {
         id: depositId,
@@ -114,12 +117,24 @@ test('creates a routed deposit, connects a Sandbox account, and posts an editabl
     page.getByText('Northstar Commerce · EUR · •••• 0001'),
   ).toBeVisible()
   await page.getByRole('button', { name: 'Post booked credit' }).click()
-  await expect(page.getByText('Enter a description.')).toBeVisible()
+  await expect(
+    page.getByText('Enter a description or transfer reference.'),
+  ).toBeVisible()
+  await page
+    .getByLabel('Transfer reference', { exact: true })
+    .fill('customer-0001')
+  await expect(
+    page.getByText(
+      'Enter the CL… transfer reference from the deposit instructions.',
+    ),
+  ).toBeVisible()
   await page.getByRole('button', { name: 'Prefill transaction' }).click()
   await expect(page.getByLabel('Credit amount')).toHaveValue('125.00')
-  await expect(page.getByLabel('Description')).toHaveValue(reference)
+  await expect(
+    page.getByLabel('Transfer reference', { exact: true }),
+  ).toHaveValue(reference)
   await expect(page.getByLabel('Booking date')).toHaveValue(today())
-  await page.getByLabel('Description').fill('Demo transfer ' + reference)
+  await page.getByLabel('Description').fill('customer-0001')
   await page.getByRole('button', { name: 'Post booked credit' }).click()
   await expect(page.getByText('Credit posted.', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Refresh status' }).click()
@@ -139,7 +154,7 @@ test('creates a routed deposit, connects a Sandbox account, and posts an editabl
       body: {
         amount: '125.00',
         currency: 'EUR',
-        description: 'Demo transfer ' + reference,
+        description: reference + ' customer-0001',
         date: today(),
       },
       secret: 's'.repeat(32),
@@ -153,6 +168,7 @@ test('creates a routed deposit, connects a Sandbox account, and posts an editabl
 
 test('rejects invalid or cross-origin form data before forwarding it', async ({
   request,
+  baseURL,
 }) => {
   const profile = await request.get('/api/profiles')
   expect(await profile.json()).toEqual([
@@ -165,7 +181,7 @@ test('rejects invalid or cross-origin form data before forwarding it', async ({
   })
   expect(crossOrigin.status()).toBe(403)
   const invalid = await request.post(route, {
-    headers: { Origin: 'http://127.0.0.1:4180' },
+    headers: { Origin: baseURL ?? '' },
     data: {
       amount: '0.00',
       currency: 'EUR',

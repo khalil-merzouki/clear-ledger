@@ -25,12 +25,13 @@ import {
   depositForm,
   profiles,
   today,
-  transactionForm,
+  transactionDraft,
   type Account,
   type Deposit,
   type DepositInput,
   type Profile,
   type SandboxAccounts,
+  type TransactionDraft,
   type TransactionInput,
 } from './contracts'
 
@@ -388,20 +389,19 @@ function TransactionForm({
   onChange,
   onSubmit,
 }: {
-  value: TransactionInput
+  value: TransactionDraft
   account?: Account
   pending: boolean
-  onChange: (value: TransactionInput) => void
+  onChange: (value: TransactionDraft) => void
   onSubmit: (value: TransactionInput) => Promise<void>
 }) {
   const [validate, setValidate] = useState(false)
-  const parsed = transactionForm.safeParse(value)
-  const errors =
+  const parsed = transactionDraft.safeParse(value)
+  const errors: Partial<Record<keyof TransactionDraft, string[]>> =
     validate && !parsed.success ? z.flattenError(parsed.error).fieldErrors : {}
-  function update(field: keyof TransactionInput, value: string) {
-    onChange({ ...formValue, [field]: value })
+  function update(field: keyof TransactionDraft, next: string) {
+    onChange({ ...value, [field]: next })
   }
-  const formValue = value
   function submit(event: FormEvent) {
     event.preventDefault()
     if (parsed.success) {
@@ -433,12 +433,36 @@ function TransactionForm({
             />
           </Field>
         </div>
+        <div>
+          <Field
+            label="Transfer reference"
+            error={errors.transferReference?.[0]}
+          >
+            <input
+              maxLength={26}
+              placeholder="CL…"
+              value={value.transferReference}
+              onChange={(event) =>
+                update('transferReference', event.target.value)
+              }
+              aria-invalid={Boolean(errors.transferReference)}
+              aria-describedby={
+                errors.transferReference
+                  ? 'transfer-reference-hint transfer-reference-error'
+                  : 'transfer-reference-hint'
+              }
+            />
+          </Field>
+          <p className="helper" id="transfer-reference-hint">
+            To reconcile a deposit, use the CL… reference from its payment
+            instructions.
+          </p>
+        </div>
         <div className="two-fields transaction-fields">
           <Field label="Description" error={errors.description?.[0]}>
             <input
-              required
               maxLength={200}
-              placeholder="Transfer reference or description"
+              placeholder="Optional note about this credit"
               value={value.description}
               onChange={(event) => update('description', event.target.value)}
               aria-invalid={Boolean(errors.description)}
@@ -479,8 +503,8 @@ function SandboxPanel({
 }: {
   path: string
   merchant: Profile
-  form: TransactionInput
-  setForm: (value: TransactionInput) => void
+  form: TransactionDraft
+  setForm: (value: TransactionDraft) => void
   prefill?: Prefill
 }) {
   const [result, setResult] = useState<SandboxAccounts>()
@@ -711,10 +735,11 @@ function SandboxPanel({
 
 function Workspace({ merchant }: { merchant: Profile }) {
   const [created, setCreated] = useState<Deposit | null>(null)
-  const [credit, setCredit] = useState<TransactionInput>({
+  const [credit, setCredit] = useState<TransactionDraft>({
     amount: '',
     currency: 'EUR',
     description: '',
+    transferReference: '',
     date: today(),
   })
   const [prefilledAccount, setPrefilledAccount] = useState<Prefill>()
@@ -724,7 +749,8 @@ function Workspace({ merchant }: { merchant: Profile }) {
     setCredit({
       amount: value.amount,
       currency: value.currency,
-      description: value.instructions.reference,
+      description: '',
+      transferReference: value.instructions.reference,
       date: today(),
     })
     setPrefilledAccount({ accountId: value.instructions.receivingAccountId })

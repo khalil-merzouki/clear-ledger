@@ -26,20 +26,50 @@ export function today() {
   return new Date().toISOString().slice(0, 10)
 }
 
+const printableDescription = z
+  .string()
+  .trim()
+  .max(200, 'Use up to 200 characters including the transfer reference.')
+  .regex(/^[^\p{Cc}]*$/u, 'Use printable characters.')
+
 export const transactionForm = z.strictObject({
   amount,
   currency,
-  description: z
-    .string()
-    .trim()
-    .min(1, 'Enter a description.')
-    .max(200)
-    .regex(/^[^\p{Cc}]+$/u, 'Use printable characters.'),
+  description: printableDescription.min(
+    1,
+    'Enter a description or transfer reference.',
+  ),
   date: z.iso.date({ message: 'Enter a booking date.' }).refine((value) => {
     const age = Date.parse(today()) - Date.parse(value)
     return age >= 0 && age <= 730 * 86_400_000
   }, 'Choose a date from the past 730 days through today.'),
 })
+
+export const transactionDraft = transactionForm
+  .extend({
+    description: printableDescription,
+    transferReference: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(
+        /^(?:CL[0-9A-F]{24})?$/,
+        'Enter the CL… transfer reference from the deposit instructions.',
+      ),
+  })
+  .refine(
+    ({ transferReference, description }) =>
+      Boolean(transferReference || description),
+    {
+      path: ['description'],
+      message: 'Enter a description or transfer reference.',
+    },
+  )
+  .transform(({ transferReference, description, ...values }) => ({
+    ...values,
+    description: [transferReference, description].filter(Boolean).join(' '),
+  }))
+  .pipe(transactionForm)
 
 export const createAccountInput = z.strictObject({ accountId: z.uuid() })
 export const createdAccount = z.object({ id: z.uuid() })
@@ -92,3 +122,4 @@ export type SandboxAccounts = z.infer<typeof accounts>
 export type Profile = z.infer<typeof profiles>[number]
 export type DepositInput = z.infer<typeof depositForm>
 export type TransactionInput = z.infer<typeof transactionForm>
+export type TransactionDraft = z.input<typeof transactionDraft>

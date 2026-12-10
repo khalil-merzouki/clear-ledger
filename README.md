@@ -211,7 +211,7 @@ For Plaid Sandbox, configure the [Sandbox credentials](docs/deposit-management.m
 docker-compose up --build -d --wait
 ```
 
-Open [http://127.0.0.1:4180](http://127.0.0.1:4180). Select a merchant, create a EUR deposit, and choose **Create Sandbox account**. Use **Prefill transaction** and **Post booked credit**, then **Refresh status** to check reconciliation. The worker fetches and matches the credit once Plaid makes it available. If the EUR receiving account is already connected outside the helper, use a test merchant with an unconnected synthetic account.
+Open [http://127.0.0.1:4180](http://127.0.0.1:4180). Select a merchant, create a EUR deposit, and choose **Create Sandbox account**. **Prefill transaction** copies the deposit’s amount and its `CL…` transfer reference into the credit form. If you enter the credit manually, use the transfer reference from the payment instructions. Choose **Post booked credit**, then **Refresh status** to check reconciliation. The worker fetches and matches the credit once Plaid makes it available. If the EUR receiving account is already connected outside the helper, use a test merchant with an unconnected synthetic account.
 
 ### Provision a merchant admin
 

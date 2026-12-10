@@ -8,7 +8,7 @@ import {
 } from '../src/contracts'
 
 export const demoPort = 4180
-const localHosts = new Set([`localhost:${demoPort}`, `127.0.0.1:${demoPort}`])
+export const demoTestPort = 4181
 const ledgerHosts = new Set(['localhost', '127.0.0.1', '[::1]', 'server'])
 const keyFormat = /^cl_[A-Za-z0-9_-]{43}$/
 const secretFormat = /^[A-Za-z0-9_-]{32,128}$/
@@ -94,8 +94,9 @@ function respond(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(value))
 }
 
-export function demoApi(env: Record<string, string>): Plugin {
+export function demoApi(env: Record<string, string>, port: number): Plugin {
   const { merchants, ledger, secret } = settings(env)
+  const localHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`])
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const host = req.headers.host ?? ''
