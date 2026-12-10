@@ -53,3 +53,19 @@ ALTER TABLE bank_receipts ADD COLUMN review_reason text;
 CREATE INDEX bank_receipts_bank_fingerprint ON bank_receipts(bank_account_id, fingerprint)
   WHERE bank_account_id IS NOT NULL;
 `
+
+export const sandboxDemoMigration = `
+ALTER TABLE bank_connections ADD COLUMN sandbox_sync_until timestamptz;
+
+CREATE TABLE sandbox_demo_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  merchant_id uuid NOT NULL,
+  currency text NOT NULL,
+  account_id uuid NOT NULL REFERENCES bank_connections(account_id) ON DELETE CASCADE,
+  item_id text NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (merchant_id, currency, account_id)
+    REFERENCES receiving_accounts(merchant_id, currency, id) ON DELETE CASCADE
+);
+CREATE INDEX sandbox_demo_items_merchant ON sandbox_demo_items(merchant_id, created_at DESC);
+`

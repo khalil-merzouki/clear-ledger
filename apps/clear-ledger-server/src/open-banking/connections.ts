@@ -349,7 +349,8 @@ export class BankConnections {
               FROM deposits d WHERE d.merchant_id = c.merchant_id AND d.receiving_account_id = c.account_id
                 AND d.state IN ('created', 'pre-confirmed', 'to-claim')
             ) END,
-            failures = 0, initial_sync = true, fresh_link_required = false, ${clearAttempt}
+            failures = 0, initial_sync = true, fresh_link_required = false,
+            sandbox_sync_until = NULL, ${clearAttempt}
           WHERE account_id = $1 AND attempt_id = $2 AND attempt_session = $3 AND merchant_id = $4
             AND attempt_expires_at > now()`,
           [
@@ -399,7 +400,7 @@ export class BankConnections {
         `UPDATE bank_connections SET status = 'disconnected', ${clearAttempt}, item_id = NULL,
           access_token = NULL, provider_account_id = NULL, cursor = NULL, history_ready = false,
           next_sync_at = NULL, failures = 0, initial_sync = false, fresh_link_required = false,
-          sync_run_id = NULL, sync_run_until = NULL
+          sync_run_id = NULL, sync_run_until = NULL, sandbox_sync_until = NULL
           WHERE account_id = $1`,
         [connection.account_id],
       )

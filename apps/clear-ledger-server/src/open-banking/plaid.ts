@@ -6,6 +6,8 @@ import {
   type BankCredit,
   type BankItem,
   type BankProvider,
+  type SandboxBankProvider,
+  type SandboxCredit,
 } from './provider'
 
 const text = z.string().min(1)
@@ -118,7 +120,7 @@ function normalizeCredit(
   }
 }
 
-export class PlaidSandbox implements BankProvider {
+export class PlaidSandbox implements SandboxBankProvider {
   readonly name = 'plaid'
 
   constructor(
@@ -185,6 +187,67 @@ export class PlaidSandbox implements BankProvider {
       z.object({ item_id: text, access_token: text }),
     )
     return { id: result.item_id, token: result.access_token }
+  }
+
+  async createSandboxItem(
+    institution: string,
+    account: {
+      iban: string
+      bic: string
+      currency: (typeof currencies)[number]
+    },
+  ) {
+    const result = await this.post(
+      '/sandbox/public_token/create',
+      {
+        institution_id: institution,
+        initial_products: ['auth', 'transactions'],
+        options: {
+          override_username: 'user_custom',
+          override_password: JSON.stringify({
+            override_accounts: [
+              {
+                type: 'depository',
+                subtype: 'checking',
+                currency: account.currency,
+                numbers: {
+                  international_iban: account.iban,
+                  international_bic: account.bic,
+                },
+                transactions: [],
+              },
+            ],
+          }),
+        },
+      },
+      z.object({ public_token: text }),
+    )
+    return this.exchange(result.public_token)
+  }
+
+  async postSandboxCredit(
+    item: BankItem,
+    accountId: string,
+    credit: SandboxCredit,
+  ) {
+    const result = await this.post(
+      '/sandbox/transactions/create',
+      {
+        access_token: item.token,
+        transactions: [
+          {
+            account_id: accountId,
+            amount: -credit.amount / 100,
+            iso_currency_code: credit.currency,
+            description: credit.description,
+            date_transacted: credit.date,
+            date_posted: credit.date,
+          },
+        ],
+      },
+      z.object({ request_id: text }),
+    )
+    return result.request_id
   }
 
   async accounts(item: BankItem) {

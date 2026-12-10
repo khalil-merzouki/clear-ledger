@@ -133,10 +133,9 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
       user?.password_hash ?? signup?.password_hash,
     )
     if (valid && signup) return this.onboarding.startResume(signup)
-    const { id } = await this.issueCode(
-      'login',
-      valid && user?.status === 'active' ? user : undefined,
-    )
+    if (!valid || user?.status !== 'active')
+      throw invalidSignIn('Incorrect email or password.')
+    const { id } = await this.issueCode('login', user)
     return { id }
   }
 

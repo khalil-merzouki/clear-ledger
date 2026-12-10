@@ -37,6 +37,38 @@ export interface BankProvider {
   unseal(token: string): string
 }
 
+export type SandboxCredit = {
+  amount: number
+  currency: Currency
+  description: string
+  date: string
+}
+
+export interface SandboxBankProvider extends BankProvider {
+  createSandboxItem(
+    institution: string,
+    account: { iban: string; bic: string; currency: Currency },
+  ): Promise<BankItem>
+  postSandboxCredit(
+    item: BankItem,
+    accountId: string,
+    credit: SandboxCredit,
+  ): Promise<string>
+}
+
+export function sandboxBankProvider(
+  provider: BankProvider | null,
+): SandboxBankProvider | undefined {
+  if (
+    provider &&
+    'createSandboxItem' in provider &&
+    typeof provider.createSandboxItem === 'function' &&
+    'postSandboxCredit' in provider &&
+    typeof provider.postSandboxCredit === 'function'
+  )
+    return provider as SandboxBankProvider
+}
+
 export class BankProviderError extends Error {
   constructor(
     readonly kind: 'temporary' | 'reauthorize' | 'missing' | 'permanent',

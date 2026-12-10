@@ -219,7 +219,8 @@ export class BankSync {
       if (!run.fetch_credits) {
         await this.provider.check(item)
         await this.db.query(
-          `UPDATE bank_connections SET next_sync_at = now() + interval '6 hours',
+          `UPDATE bank_connections SET next_sync_at = CASE WHEN sandbox_sync_until > now()
+            THEN least(sandbox_sync_until, now() + interval '5 seconds') ELSE now() + interval '6 hours' END,
             failures = 0, sync_run_id = NULL, sync_run_until = NULL
            WHERE account_id = $1 AND sync_run_id = $2`,
           [accountId, runId],
@@ -277,7 +278,9 @@ export class BankSync {
         await db.query(
           `UPDATE bank_connections SET cursor = $3, history_ready = $4, initial_sync = NOT $4,
             last_sync_at = CASE WHEN $4 THEN now() ELSE last_sync_at END,
-            next_sync_at = now() + CASE WHEN $4 THEN interval '6 hours' ELSE interval '1 minute' END,
+            next_sync_at = CASE WHEN sandbox_sync_until > now()
+              THEN least(sandbox_sync_until, now() + interval '5 seconds')
+              ELSE now() + CASE WHEN $4 THEN interval '6 hours' ELSE interval '1 minute' END END,
             failures = 0, sync_run_id = NULL, sync_run_until = NULL
            WHERE account_id = $1 AND sync_run_id = $2`,
           [accountId, runId, cursor, historyReady],

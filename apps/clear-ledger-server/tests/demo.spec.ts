@@ -1,7 +1,10 @@
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
 import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
-import { openBankingMigration } from '../src/open-banking/migration'
+import {
+  openBankingMigration,
+  sandboxDemoMigration,
+} from '../src/open-banking/migration'
 import { expect, test } from '@playwright/test'
 import type { QueryResultRow } from 'pg'
 import { demoMigration } from '../src/demo/migration'
@@ -94,7 +97,8 @@ test.beforeEach(async () => {
       sql === merchantOnboardingMigration ||
       sql === currencyReceivingAccountMigration ||
       sql === demoMigration ||
-      sql === openBankingMigration
+      sql === openBankingMigration ||
+      sql === sandboxDemoMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }

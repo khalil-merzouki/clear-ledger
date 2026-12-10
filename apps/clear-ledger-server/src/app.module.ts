@@ -37,6 +37,7 @@ import { BankConnections } from './open-banking/connections'
 import { OpenBankingController } from './open-banking/controller'
 import { createBankProvider } from './open-banking/plaid'
 import { BANK_PROVIDER } from './open-banking/provider'
+import { SandboxDemo, SandboxDemoController } from './open-banking/sandbox-demo'
 
 const POSTGRES = Symbol('PostgreSQL')
 const CACHE = Symbol('Redis')
@@ -137,6 +138,7 @@ export class HealthController {
     MerchantDepositController,
     DemoController,
     OpenBankingController,
+    SandboxDemoController,
   ],
   providers: [
     Dependencies,
@@ -154,6 +156,7 @@ export class HealthController {
     },
     DemoService,
     BankConnections,
+    SandboxDemo,
     { provide: BANK_PROVIDER, useFactory: createBankProvider },
     { provide: POSTGRES, useFactory: createPostgres },
     { provide: CACHE, useFactory: createCache },

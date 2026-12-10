@@ -39,7 +39,10 @@ const money = z
     const [whole, fraction = ''] = value.split('.')
     return Number(whole + fraction.padEnd(2, '0'))
   })
-const positive = money.refine((value) => value > 0, 'Amount must be positive')
+export const positive = money.refine(
+  (value) => value > 0,
+  'Amount must be positive',
+)
 export const createDeposit = z.strictObject({
   amount: positive,
   currency,

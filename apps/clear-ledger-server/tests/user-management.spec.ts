@@ -1,9 +1,16 @@
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
-import { openBankingMigration } from '../src/open-banking/migration'
+import {
+  openBankingMigration,
+  sandboxDemoMigration,
+} from '../src/open-banking/migration'
 import { BankConnections } from '../src/open-banking/connections'
 import { OpenBankingController } from '../src/open-banking/controller'
 import { PlaidSandbox } from '../src/open-banking/plaid'
 import { BankSync } from '../src/open-banking/sync'
+import {
+  SandboxDemo,
+  SandboxDemoController,
+} from '../src/open-banking/sandbox-demo'
 import { firstValueFrom } from 'rxjs'
 import {
   DepositOperationsController,
@@ -194,7 +201,8 @@ test.beforeEach(async () => {
       sql === merchantOnboardingMigration ||
       sql === demoMigration ||
       sql === currencyReceivingAccountMigration ||
-      sql === openBankingMigration
+      sql === openBankingMigration ||
+      sql === sandboxDemoMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
@@ -550,16 +558,25 @@ test('invitation, activation, password and code sign-in, expiry and sign-out', a
     provisionFirstAdmin(db, { ...merchant, slug: 'other' }, email),
   ).rejects.toThrow()
 
-  const decoy = await controller.startPassword(request, {
-    email: 'unknown@merchant.example',
-    password,
-  })
-  await expect(
-    controller.verifyLogin(request, cookieJar().response, {
-      id: decoy.id,
-      code: '123456',
-    }),
-  ).rejects.toThrow()
+  for (const credentials of [
+    { email: 'unknown@merchant.example', password },
+    { email, password: nextPassword },
+  ]) {
+    await expect(
+      controller.startPassword(request, credentials),
+    ).rejects.toMatchObject({
+      status: 401,
+      message: 'Incorrect email or password.',
+    })
+  }
+  expect(codes).toHaveLength(0)
+  expect(
+    (
+      await db.query(
+        "SELECT id FROM auth_challenges WHERE kind = 'login-email'",
+      )
+    ).rows,
+  ).toHaveLength(0)
   expect(await controller.resendLogin(request, { id: randomUUID() })).toEqual({
     accepted: true,
   })
@@ -2206,7 +2223,7 @@ async function setupBanking() {
     )
     return data
   }
-  return { admin, accountId, app, create }
+  return { admin, accountId, app, create, apiKey: key.secret }
 }
 
 function sandboxProvider(
@@ -2273,6 +2290,212 @@ async function bankGrant(
 ) {
   return grant(admin, { kind: 'open-banking', change: { action, accountId } })
 }
+
+test('creates and lists a demo Item, preserves a sync requested during a run, and reconciles its credit', async () => {
+  const { admin, app, accountId, apiKey, create } = await setupBanking()
+  const deposit = await create('demo-credit')
+  const secret = 's'.repeat(32)
+  const settings = {
+    DEPOSIT_SIMULATION: 'true',
+    PLAID_DEMO_BRIDGE_SECRET: secret,
+    PLAID_DEMO_INSTITUTION_ID: 'ins_test',
+  }
+  const previous = Object.entries(settings).map(
+    ([key]) => [key, process.env[key]] as const,
+  )
+  Object.assign(process.env, settings)
+  let releasePage = () => {}
+  let readPage = () => {}
+  const waiting = new Promise<void>((resolve) => {
+    releasePage = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    readPage = resolve
+  })
+  let postCount = 0
+  const date = new Date().toISOString().slice(0, 10)
+  const plaid = sandboxProvider(async (path, payload) => {
+    switch (path) {
+      case '/sandbox/public_token/create': {
+        expect(payload).toMatchObject({
+          institution_id: 'ins_test',
+          initial_products: ['auth', 'transactions'],
+          options: { override_username: 'user_custom' },
+        })
+        const options = payload.options as { override_password: string }
+        expect(JSON.parse(options.override_password)).toMatchObject({
+          override_accounts: [
+            {
+              type: 'depository',
+              subtype: 'checking',
+              currency: 'EUR',
+              transactions: [],
+              numbers: {
+                international_iban: spanishAccount.iban,
+                international_bic: spanishAccount.bic,
+              },
+            },
+          ],
+        })
+        return Response.json({ public_token: 'demo-public-token' })
+      }
+      case '/item/public_token/exchange':
+        return Response.json({
+          item_id: 'demo-sandbox-item',
+          access_token: 'sandbox-demo-token',
+        })
+      case '/auth/get':
+        return authAccounts()
+      case '/sandbox/transactions/create':
+        expect(payload).toEqual({
+          access_token: 'sandbox-demo-token',
+          transactions: [
+            {
+              account_id: 'p-account',
+              amount: -125,
+              iso_currency_code: 'EUR',
+              description: deposit.instructions.reference,
+              date_transacted: date,
+              date_posted: date,
+            },
+          ],
+        })
+        postCount++
+        return Response.json({ request_id: 'sandbox-request' })
+      case '/transactions/sync':
+        if (!payload.cursor) {
+          readPage()
+          await waiting
+          return ledgerPage([], 'initial')
+        }
+        return ledgerPage(
+          [
+            sandboxCredit(
+              deposit.instructions.reference,
+              'sandbox-transaction',
+            ),
+          ],
+          'updated',
+        )
+      default:
+        throw new Error('Unexpected Plaid request ' + path)
+    }
+  })
+  const sandbox = new SandboxDemo(db, plaid)
+  const api = new SandboxDemoController(sandbox, new MerchantCredentials(db))
+  const banking = new OpenBankingController(
+    new BankConnections(db, plaid),
+    service,
+  )
+  const headers = {
+    authorization: 'Bearer ' + apiKey,
+    'x-clearledger-demo-secret': secret,
+  }
+  const credit = {
+    amount: '125.00',
+    currency: 'EUR',
+    description: deposit.instructions.reference,
+    date,
+  }
+  try {
+    delete process.env.PLAID_DEMO_BRIDGE_SECRET
+    await expect(api.list({ headers })).rejects.toThrow('Not Found')
+    process.env.PLAID_DEMO_BRIDGE_SECRET = secret
+    await expect(
+      api.list({
+        headers: { ...headers, 'x-clearledger-demo-secret': 'incorrect' },
+      }),
+    ).rejects.toThrow('Sandbox demo credentials required')
+    await expect(
+      api.create({ headers }, { accountId: randomUUID() }),
+    ).rejects.toThrow('current Spanish EUR')
+    expect(await api.list({ headers })).toMatchObject({
+      receivingAccount: { id: accountId, status: 'disconnected' },
+      items: [],
+    })
+    const item = await api.create({ headers }, { accountId })
+    await expect(api.create({ headers }, { accountId })).rejects.toThrow(
+      'already has a connection',
+    )
+    expect((await api.list({ headers })).items).toEqual([
+      {
+        id: item.id,
+        accountId,
+        label: spanishAccount.label,
+        currency: 'EUR',
+        lastFour: spanishAccount.iban.slice(-4),
+        status: 'connected',
+      },
+    ])
+    expect(await sandbox.list(randomUUID())).toEqual({
+      receivingAccount: null,
+      items: [],
+    })
+    await expect(
+      api.post({ headers }, item.id, { ...credit, amount: '0' }),
+    ).rejects.toThrow('Amount must be positive')
+    expect(postCount).toBe(0)
+
+    const bank = new BankSync(db, plaid)
+    const initial = bank.sync(accountId)
+    try {
+      await started
+      expect(await api.post({ headers }, item.id, credit)).toEqual({
+        requestId: 'sandbox-request',
+        syncRequested: true,
+      })
+    } finally {
+      releasePage()
+      await initial
+    }
+    const followup = await db.query<{ scheduled: boolean }>(
+      "SELECT next_sync_at <= now() + interval '5 seconds' AS scheduled FROM bank_connections WHERE account_id = $1",
+      [accountId],
+    )
+    expect(followup.rows[0].scheduled).toBe(true)
+    await db.query(
+      'UPDATE bank_connections SET next_sync_at = now() WHERE account_id = $1',
+      [accountId],
+    )
+    await bank.sync(accountId)
+    const receipt = (
+      await db.query<{ id: string }>('SELECT id FROM bank_receipts')
+    ).rows[0]
+    expect(receipt).toBeDefined()
+    await handleDepositJob(
+      { name: 'receipt', data: { id: receipt.id } },
+      db,
+      {
+        async addBulk() {
+          return []
+        },
+      },
+      app.proofs,
+      app.reconciliation,
+      bank,
+    )
+    expect(
+      (await depositById(db, app.session.merchant_id, deposit.id)).state,
+    ).toBe('confirmed')
+
+    await banking.disconnect(admin.request(), accountId, {
+      grant: await bankGrant(admin, accountId, 'disconnect'),
+    })
+    expect((await api.list({ headers })).items[0]).toMatchObject({
+      id: item.id,
+      status: 'disconnected',
+    })
+    await expect(api.post({ headers }, item.id, credit)).rejects.toThrow(
+      'no longer connected',
+    )
+    expect(postCount).toBe(1)
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
 
 test('reconciles Plaid booked credits once, safely resumes a throttled batch, and reauthorizes the same receiving account', async () => {
   const { admin, app, accountId, create } = await setupBanking()
