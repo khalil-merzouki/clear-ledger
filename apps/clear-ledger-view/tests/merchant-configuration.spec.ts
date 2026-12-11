@@ -541,3 +541,46 @@ test('shows per-account sync dates and retry details in Reconciliation', async (
   await overview.getByRole('heading', { name: 'Bank connections' }).click()
   await expect(details).toHaveCount(0)
 })
+
+test('shows only administrators the AI percentages and offers support at the spending limit', async ({
+  page,
+}) => {
+  await mockConfiguration(page)
+  let exhausted = false
+  await page.route('**/api/operations/ai-usage', (route) =>
+    route.fulfill({
+      json: {
+        warning: true,
+        exhausted,
+        supportEmail: 'help@example.test',
+        percentages: {
+          global: exhausted ? 100 : 80,
+          reconciliation: 33,
+          proof: 0,
+        },
+      },
+    }),
+  )
+  await page.goto('/merchant-settings')
+  const warning = page.getByRole('alert', { name: 'AI budget' })
+  await expect(warning).toContainText('nearing their monthly limit')
+  await expect(warning).toContainText('notify your merchant administrator')
+  const usage = page.getByRole('region', { name: 'AI usage' })
+  await expect(usage).toContainText('80%')
+  await expect(usage).toContainText('33%')
+  await expect(usage).not.toContainText('$')
+
+  exhausted = true
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(warning).toContainText('are paused')
+  await expect(
+    warning.getByRole('link', {
+      name: 'Contact customer service for more AI usage',
+    }),
+  ).toHaveAttribute('href', 'mailto:help@example.test')
+
+  await mockSession(page, { ...demoSession, role: 'agent' })
+  await page.reload()
+  await expect(warning).toBeVisible()
+  await expect(usage).toHaveCount(0)
+})

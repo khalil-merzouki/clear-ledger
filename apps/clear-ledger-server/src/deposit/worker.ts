@@ -14,6 +14,7 @@ import {
 } from '../user-management/database'
 import { createProofStorage, ProofService } from './proofs'
 import { ReconciliationService } from './reconciliation'
+import { recoverExpiredAiExecutions } from '../ai-governance/ledger'
 
 const queueName = 'clearledger-deposits'
 const investigationQueueName = 'clearledger-reconciliation-investigations'
@@ -24,6 +25,7 @@ export async function dispatchDepositJobs(
   db: IdentityDatabase,
   queue: Pick<Queue, 'addBulk'>,
 ) {
+  await recoverExpiredAiExecutions(db)
   const [proofs, receipts] = await Promise.all([
     db.query<AvailableJob>(`SELECT id, attempts, status FROM deposit_proofs WHERE status IN ('quarantined','clean') AND next_attempt_at <= now()
       ORDER BY next_attempt_at LIMIT 100`),

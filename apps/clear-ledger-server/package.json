@@ -8,6 +8,7 @@
     "start": "node dist/main.js",
     "start:worker": "node dist/worker.js",
     "smoke:queue": "tsx src/smoke-queue.ts",
+    "ai:governance": "node dist/ai-governance/operator.js",
     "test": "node -e \"require('node:fs').rmSync('.test-build', { recursive: true, force: true })\" && tsc -p tsconfig.test.json && c8 playwright test",
     "provision:demo": "node dist/user-management/provision.js"
   },

@@ -15,6 +15,17 @@ import {
   type IdentityQuery,
 } from '../user-management/database'
 import { lockSession, type Session } from '../user-management/identity-store'
+import { PaidAiExecution } from '../ai-governance/execution'
+import {
+  admitAiExecution,
+  settleAiExecution,
+  type Reservation,
+} from '../ai-governance/ledger'
+import {
+  openAiPlan,
+  recoveryGraceMs,
+  type OpenAiPlan,
+} from '../ai-governance/models'
 import { assessProof } from './proof-assessment'
 import {
   detectProof,
@@ -42,6 +53,7 @@ interface ProofRow {
   status: string
   outcome: string | null
   attempts: number
+  ai_attempt: number
   created_at: Date
   merchant_id: string
 }
@@ -187,7 +199,8 @@ export class ProofService {
       const result = await db.query(
         `
         UPDATE deposit_proofs SET status = CASE WHEN status = 'scan-error' THEN 'quarantined' ELSE 'clean' END,
-            attempts = 0, next_attempt_at = now()
+            attempts = 0, next_attempt_at = now(), ai_attempt = ai_attempt + 1,
+            ai_block_reason = NULL, assessment = NULL
         WHERE deposit_id = $1 AND id = $2 AND status IN ('scan-error','assessment-error')
       `,
         [deposit, proof],
@@ -205,6 +218,76 @@ export class ProofService {
     })
   }
 
+  private reserveAssessment(proof: ProofRow, plan: OpenAiPlan) {
+    return transaction(this.db, async (db) => {
+      await depositById(db, proof.merchant_id, proof.deposit_id, true)
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM deposit_proofs WHERE id = $1 AND status = 'clean'
+         AND ai_attempt = $2 AND next_attempt_at <= now() FOR UPDATE`,
+        [proof.id, proof.ai_attempt],
+      )
+      if (!rowCount) return
+      const admission = await admitAiExecution(
+        db,
+        proof.merchant_id,
+        'proof',
+        proof.id,
+        proof.ai_attempt,
+        plan,
+      )
+      switch (admission.kind) {
+        case 'admitted':
+          await db.query(
+            'UPDATE deposit_proofs SET next_attempt_at = $2 WHERE id = $1',
+            [
+              proof.id,
+              new Date(
+                admission.reservation.deadline.getTime() + recoveryGraceMs,
+              ),
+            ],
+          )
+          return admission.reservation
+        case 'busy':
+          await db.query(
+            'UPDATE deposit_proofs SET next_attempt_at = $2 WHERE id = $1',
+            [proof.id, admission.retryAt],
+          )
+          return
+        case 'budget':
+        case 'quota':
+          await db.query(
+            `UPDATE deposit_proofs SET status = 'assessment-error', ai_block_reason = $2,
+              assessment = 'Automatic AI proof assessment is paused. You can review this proof manually.'
+             WHERE id = $1`,
+            [proof.id, admission.kind],
+          )
+          await logEvent(
+            db,
+            proof.merchant_id,
+            proof.deposit_id,
+            'proof-assessment',
+            'proof-assessment-paused',
+          )
+          return
+        case 'unavailable':
+        case 'duplicate':
+          await db.query(
+            `UPDATE deposit_proofs SET status = 'assessment-error',
+              assessment = 'AI proof assessment could not finish. You can review the proof or retry.'
+             WHERE id = $1`,
+            [proof.id],
+          )
+          await logEvent(
+            db,
+            proof.merchant_id,
+            proof.deposit_id,
+            'proof-worker',
+            'proof-processing-error',
+          )
+      }
+    })
+  }
+
   async process(id: string, scan = scanProof, assess = assessProof) {
     const result = await this.db.query<ProofRow>(
       `
@@ -215,6 +298,7 @@ export class ProofService {
     )
     const proof = result.rows[0]
     if (!proof) return
+    let reservation: Reservation | undefined
     try {
       const bytes = await this.storage.get(proofObject(id))
       if (
@@ -265,7 +349,22 @@ export class ProofService {
         if (!clean && accepted) await this.discard(id)
         return
       }
-      const outcome = await assess(bytes, proof.content_type, deposit)
+      const plan =
+        process.env.PROOF_AI_PROVIDER === 'openai' && openAiPlan('proof')
+      if (plan) {
+        reservation = await this.reserveAssessment(proof, plan)
+        if (!reservation) return
+      }
+      const execution = reservation && new PaidAiExecution(this.db, reservation)
+      const outcome = await assess(
+        bytes,
+        proof.content_type,
+        deposit,
+        execution,
+      )
+      execution?.checkDeadline()
+      if (reservation)
+        await settleAiExecution(this.db, reservation.id, 'complete')
       await transaction(this.db, async (db) => {
         const row = await depositById(
           db,
@@ -274,8 +373,15 @@ export class ProofService {
           true,
         )
         const changed = await db.query(
-          "UPDATE deposit_proofs SET status = 'assessed', outcome = $2, assessment = $3 WHERE id = $1 AND status = 'clean' AND attempts = $4",
-          [id, outcome.outcome, outcome.reason, proof.attempts],
+          `UPDATE deposit_proofs SET status = 'assessed', outcome = $2, assessment = $3
+           WHERE id = $1 AND status = 'clean' AND attempts = $4 AND ai_attempt = $5`,
+          [
+            id,
+            outcome.outcome,
+            outcome.reason,
+            proof.attempts,
+            proof.ai_attempt,
+          ],
         )
         if (!changed.rowCount) return
         await logEvent(
@@ -312,17 +418,40 @@ export class ProofService {
           )
       })
     } catch {
+      if (reservation) {
+        await settleAiExecution(this.db, reservation.id, 'failed')
+        await transaction(this.db, async (db) => {
+          await depositById(db, proof.merchant_id, proof.deposit_id, true)
+          const { rowCount } = await db.query(
+            `UPDATE deposit_proofs SET status = 'assessment-error',
+              assessment = 'AI proof assessment could not finish. You can review the proof or retry.'
+             WHERE id = $1 AND status = 'clean' AND ai_attempt = $2`,
+            [id, proof.ai_attempt],
+          )
+          if (rowCount)
+            await logEvent(
+              db,
+              proof.merchant_id,
+              proof.deposit_id,
+              'proof-worker',
+              'proof-processing-error',
+            )
+        })
+        return
+      }
       await transaction(this.db, async (db) => {
         const failed = await db.query(
           `
           UPDATE deposit_proofs SET attempts = attempts + 1, next_attempt_at = now() + (attempts + 1) * interval '30 seconds',
-            status = CASE WHEN attempts >= 4 THEN $3 ELSE status END WHERE id = $1 AND status = $2 AND attempts = $4
+            status = CASE WHEN attempts >= 4 THEN $3 ELSE status END
+          WHERE id = $1 AND status = $2 AND attempts = $4 AND ai_attempt = $5
         `,
           [
             id,
             proof.status,
             proof.status === 'quarantined' ? 'scan-error' : 'assessment-error',
             proof.attempts,
+            proof.ai_attempt,
           ],
         )
         if (failed.rowCount && proof.attempts >= 4)

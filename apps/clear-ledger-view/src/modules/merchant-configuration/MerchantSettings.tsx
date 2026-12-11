@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { AiUsagePercentages } from '../ai-governance/AiUsage'
 import { AdminPreview } from '../../shared/AdminPreview'
 import { PageHeading } from '../../shared/PageHeading'
 import { message } from '../user-management/api'
@@ -160,6 +161,7 @@ export function MerchantSettings() {
       <AdminPreview>
         {user?.role === 'admin' && (
           <>
+            <AiUsagePercentages />
             <ConfigurationWorkspace
               key={user.merchant.id}
               merchantId={user.merchant.id}

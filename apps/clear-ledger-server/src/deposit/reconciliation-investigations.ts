@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { ConflictException, NotFoundException } from '@nestjs/common'
+import { PaidAiExecution } from '../ai-governance/execution'
+import {
+  admitAiExecution,
+  recoverExpiredAiExecutions,
+  settleAiExecution,
+  type Reservation,
+} from '../ai-governance/ledger'
+import { openAiPlan } from '../ai-governance/models'
 import { transaction, type IdentityDatabase } from '../user-management/database'
 import {
   forbidden,
@@ -9,7 +17,6 @@ import {
 import {
   evidenceFinding,
   investigateWithAgent,
-  reconciliationAgentConfigured,
   type InvestigationFinding,
 } from './reconciliation-agent'
 import {
@@ -50,12 +57,13 @@ export async function requestReconciliationInvestigation(
       throw new NotFoundException('Open reconciliation exception unavailable')
     const busy = await db.query(
       `SELECT 1 FROM reconciliation_investigations
-       WHERE exception_id = $1 AND evidence_version = $2 AND status IN ('queued','running')`,
+       WHERE exception_id = $1 AND evidence_version = $2 AND status IN ('queued','running')
+         AND ai_block_reason IS NULL`,
       [exception, current.evidence_version],
     )
     const requestQuota = await db.query<{ due: Date | null }>(
       `SELECT max(created_at + interval '24 hours') AS due FROM reconciliation_investigations
-       WHERE exception_id = $1 AND requested_by IS NOT NULL AND status <> 'superseded'
+       WHERE exception_id = $1 AND requested_by IS NOT NULL AND status <> 'superseded' AND ai_block_reason IS NULL
          AND created_at > now() - interval '24 hours'`,
       [exception],
     )
@@ -86,6 +94,7 @@ export async function requestReconciliationInvestigation(
 }
 
 export async function dueInvestigations(db: IdentityDatabase) {
+  await recoverExpiredAiExecutions(db)
   await db.query(
     `UPDATE reconciliation_investigations SET status = CASE WHEN agent_started_at IS NULL THEN 'queued' ELSE 'failed' END,
       completed_at = CASE WHEN agent_started_at IS NOT NULL THEN now() END, run_token = NULL,
@@ -128,7 +137,7 @@ export async function processReconciliationInvestigation(
     if (!run) return
     if (run.stale) {
       await db.query(
-        "UPDATE reconciliation_investigations SET status = 'superseded', completed_at = now() WHERE id = $1",
+        "UPDATE reconciliation_investigations SET status = 'superseded', ai_block_reason = NULL, completed_at = now() WHERE id = $1",
         [id],
       )
       return
@@ -139,8 +148,9 @@ export async function processReconciliationInvestigation(
     )
     if (running) return
     const finding = evidenceFinding(run.evidence, run.evidence_version)
-    const canUseAgent = !finding && reconciliationAgentConfigured()
-    if (canUseAgent) {
+    const provider = !finding && openAiPlan('reconciliation')
+    let reservation: Reservation | undefined
+    if (provider) {
       const {
         rows: [budget],
       } = await db.query<{
@@ -171,43 +181,79 @@ export async function processReconciliationInvestigation(
         )
         return
       }
+      const admission = await admitAiExecution(
+        db,
+        run.merchant_id,
+        'reconciliation',
+        id,
+        0,
+        provider,
+      )
+      if (admission.kind === 'admitted') {
+        reservation = admission.reservation
+      } else if (admission.kind === 'budget' || admission.kind === 'quota') {
+        if (run.requested_by) {
+          await db.query(
+            `UPDATE reconciliation_investigations SET status = 'failed', completed_at = now(),
+              ai_block_reason = $2 WHERE id = $1`,
+            [id, admission.kind],
+          )
+        } else {
+          await db.query(
+            'UPDATE reconciliation_investigations SET due_at = $2, ai_block_reason = $3 WHERE id = $1',
+            [id, admission.retryAt, admission.kind],
+          )
+        }
+        return
+      } else if (admission.kind === 'busy') {
+        await db.query(
+          'UPDATE reconciliation_investigations SET due_at = $2 WHERE id = $1',
+          [id, admission.retryAt],
+        )
+        return
+      }
     }
     await db.query(
       `UPDATE reconciliation_investigations SET status = 'running', started_at = now(), run_token = $2,
-       agent_started_at = CASE WHEN $3 THEN now() END WHERE id = $1`,
-      [id, token, canUseAgent],
+       agent_started_at = CASE WHEN $3 THEN now() END, ai_block_reason = NULL WHERE id = $1`,
+      [id, token, Boolean(reservation)],
     )
-    return { run, finding, canUseAgent }
+    return { run, finding, reservation }
   })
   if (!plan) return
-  const { run, canUseAgent } = plan
+  const { run, reservation } = plan
   let finding: InvestigationFinding | null = plan.finding
-  let status = 'complete'
+  let status: 'complete' | 'failed' = 'complete'
   if (!finding) {
     try {
-      if (!canUseAgent) throw new Error('Agent unavailable')
+      if (!reservation) throw new Error('Agent unavailable')
+      const execution = new PaidAiExecution(pool, reservation)
       finding = await agent(
-        pool,
+        execution,
         run.merchant_id,
         run.evidence,
         run.evidence_version,
         async (entry) => {
-          await pool.query(
+          await execution.query(
             'UPDATE reconciliation_investigations SET trace = trace || $3::jsonb WHERE id = $1 AND run_token = $2',
             [id, token, JSON.stringify([entry])],
           )
         },
+        execution,
       )
+      execution.checkDeadline()
     } catch {
       status = 'failed'
       finding = {
         assessment: 'insufficient-evidence',
-        summary: canUseAgent
+        summary: reservation
           ? 'The investigation could not finish. An operator can review the available bank evidence.'
           : 'AI investigation is unavailable. An operator can review the available bank evidence.',
         recommendation: 'review-transaction',
         evidence: [],
       }
+    } finally {
+      if (reservation) await settleAiExecution(pool, reservation.id, status)
     }
   }
   await pool.query(

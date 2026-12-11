@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { AiSupportLink } from '../ai-governance/AiUsage'
 import { api, message, post } from '../user-management/api'
 import { useSession } from '../user-management/session'
 import {
@@ -31,11 +32,11 @@ export function ReconciliationFindings({
   const [busy, setBusy] = useState(false)
   const [request, setRequest] = useState(0)
   const [page, setPage] = useState(1)
-  const canPoll =
-    !detail ||
-    detail.investigations.some(
-      (run) => run.status === 'queued' || run.status === 'running',
-    )
+  const pending = detail?.investigations.filter(
+    (run) => run.status === 'queued' || run.status === 'running',
+  )
+  const canPoll = !pending || pending.length > 0
+  const latest = detail?.investigations[0]
 
   useEffect(() => {
     const controller = new AbortController()
@@ -98,7 +99,9 @@ export function ReconciliationFindings({
             <button
               type="button"
               className="button"
-              disabled={busy || canPoll}
+              disabled={
+                busy || !pending || pending.some((run) => !run.aiBlockReason)
+              }
               onClick={() => void investigate()}
             >
               Request another investigation
@@ -124,13 +127,25 @@ export function ReconciliationFindings({
           {detail.investigations.map((run) => (
             <div className="assessment" key={run.id}>
               <strong>
-                {run.usedAgent ? 'AI investigation' : 'Evidence review'} ·{' '}
-                {reconciliationLabel(run.status)}
+                {run.usedAgent || run.aiBlockReason
+                  ? 'AI investigation'
+                  : 'Evidence review'}{' '}
+                ·{' '}
+                {run.aiBlockReason ? 'Paused' : reconciliationLabel(run.status)}
               </strong>
+              {run.aiBlockReason &&
+                run.id === latest?.id &&
+                !detail.resolvedAt && (
+                  <p>
+                    Automatic AI investigations are paused for this case. You
+                    can still reconcile manually. <AiSupportLink />
+                  </p>
+                )}
               {run.evidenceVersion !== detail.evidenceVersion && (
                 <p>Earlier evidence version</p>
               )}
               {run.status === 'queued' &&
+                !run.aiBlockReason &&
                 Date.parse(run.dueAt) > Date.now() && (
                   <p>Eligible at {formatTime(run.dueAt)}</p>
                 )}

@@ -1,4 +1,17 @@
 import { investigateWithAgent } from '../src/deposit/reconciliation-agent'
+import { AiGovernanceController } from '../src/ai-governance/controller'
+import { PaidAiExecution } from '../src/ai-governance/execution'
+import {
+  admitAiExecution,
+  aiOperatorStatistics,
+  aiWorkspaceUsage,
+  monthlyBudgetNanos,
+  recoverExpiredAiExecutions,
+  settleAiExecution,
+  updateAiQuotas,
+} from '../src/ai-governance/ledger'
+import { aiGovernanceMigration } from '../src/ai-governance/migration'
+import { openAiPlan } from '../src/ai-governance/models'
 import { processReconciliationInvestigation } from '../src/deposit/reconciliation-investigations'
 import { reconciliationMigration } from '../src/deposit/reconciliation-migration'
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
@@ -53,6 +66,7 @@ import { isoCBOR } from '@simplewebauthn/server/helpers'
 import type { QueryResultRow } from 'pg'
 import {
   migrateIdentity,
+  transaction,
   type IdentityDatabase,
 } from '../src/user-management/database'
 import { IdentityController } from '../src/user-management/identity.controller'
@@ -210,7 +224,8 @@ test.beforeEach(async () => {
       sql === currencyReceivingAccountMigration ||
       sql === openBankingMigration ||
       sql === sandboxDemoMigration ||
-      sql === reconciliationMigration
+      sql === reconciliationMigration ||
+      sql === aiGovernanceMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
@@ -2145,20 +2160,60 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
   const previous = names.map((name) => [name, process.env[name]] as const)
   process.env.PROOF_AI_PROVIDER = 'openai'
   process.env.OPENAI_API_KEY = 'test-only'
-  process.env.OPENAI_PROOF_MODEL = 'test-vision-model'
+  process.env.OPENAI_PROOF_MODEL = 'gpt-4o-mini'
   try {
+    await updateAiQuotas(db, 'registered', {
+      reconciliation: 3,
+      proof: 4,
+      concurrent: 1,
+    })
+    const plan = openAiPlan('proof')
+    if (!plan) throw new Error('Missing vision execution plan')
+    async function run(
+      type: 'application/pdf' | 'image/png',
+      fetchResponse: typeof fetch,
+    ) {
+      const admission = await transaction(db, (client) =>
+        admitAiExecution(
+          client,
+          row.merchant_id,
+          'proof',
+          randomUUID(),
+          0,
+          plan!,
+        ),
+      )
+      if (admission.kind !== 'admitted')
+        throw new Error('Proof admission failed')
+      const execution = new PaidAiExecution(db, admission.reservation)
+      try {
+        const result = await assessProof(
+          pdf,
+          type,
+          row,
+          execution,
+          fetchResponse,
+        )
+        await settleAiExecution(db, admission.reservation.id, 'complete')
+        return result
+      } catch (error) {
+        await settleAiExecution(db, admission.reservation.id, 'failed')
+        throw error
+      }
+    }
     const evaluate = (
       type: 'application/pdf' | 'image/png',
       reference: 'match' | 'mismatch',
     ) =>
-      assessProof(pdf, type, row, async (url, options) => {
+      run(type, async (url, options) => {
         expect(url).toBe('https://api.openai.com/v1/responses')
         const serialized = String(options?.body)
         expect(serialized).not.toContain(row.customer_reference)
         expect(serialized).not.toContain(row.order_reference)
         expect(JSON.parse(serialized)).toMatchObject({
-          model: 'test-vision-model',
+          model: 'gpt-4o-mini-2024-07-18',
           store: false,
+          max_output_tokens: 800,
           input: [
             {
               content: [
@@ -2172,6 +2227,11 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
           text: { format: { type: 'json_schema', strict: true } },
         })
         return Response.json({
+          usage: {
+            input_tokens: 100,
+            input_tokens_details: { cached_tokens: 10 },
+            output_tokens: 20,
+          },
           output: [
             {
               content: [
@@ -2198,18 +2258,21 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
       outcome: 'inconsistent',
     })
     await expect(
-      assessProof(
-        pdf,
-        'application/pdf',
-        row,
-        async () => new Response('', { status: 503 }),
-      ),
+      run('application/pdf', async () => new Response('', { status: 503 })),
     ).rejects.toThrow('request failed')
     await expect(
-      assessProof(pdf, 'application/pdf', row, async () =>
-        Response.json({ output: [] }),
-      ),
+      run('application/pdf', async () => Response.json({ output: [] })),
     ).rejects.toThrow('structured output')
+    const stats = await aiOperatorStatistics(db)
+    expect(stats.usage).toEqual([
+      expect.objectContaining({
+        executions: 4,
+        input_tokens: '200',
+        output_tokens: '40',
+        estimated_cost_nanos: '52500',
+        calls_without_cost: '2',
+      }),
+    ])
   } finally {
     for (const [name, value] of previous) {
       if (value === undefined) delete process.env[name]
@@ -2916,21 +2979,44 @@ test('holds competing credits across pages, investigates a version once, and fla
 
   const keys = ['OPENAI_RECONCILIATION_MODEL', 'OPENAI_API_KEY'] as const
   const previous = keys.map((name) => [name, process.env[name]] as const)
-  process.env.OPENAI_RECONCILIATION_MODEL = 'test-model'
+  process.env.OPENAI_RECONCILIATION_MODEL = 'gpt-4o-mini'
   process.env.OPENAI_API_KEY = 'test-key'
   try {
     let calls = 0
     const id = String(firstVersion.investigations[0].id)
+    const disabled = { reconciliation: 0, proof: 1, concurrent: 1 }
+    const enabled = { ...disabled, reconciliation: 3 }
+    await updateAiQuotas(db, 'registered', disabled)
+    const unexpectedExecution = async () => {
+      calls++
+      throw new Error('A blocked investigation started')
+    }
+    await processReconciliationInvestigation(db, id, unexpectedExecution)
+    expect(calls).toBe(0)
+    expect(
+      (
+        await app.operations.reconciliationDetails(
+          admin.request(),
+          ambiguity.id,
+        )
+      ).investigations[0],
+    ).toMatchObject({
+      status: 'queued',
+      aiBlockReason: 'quota',
+      usedAgent: false,
+    })
+    await updateAiQuotas(db, 'registered', enabled)
     await processReconciliationInvestigation(
       db,
       id,
-      (database, tenant, evidence, version, audit) =>
+      (database, tenant, evidence, version, audit, execution) =>
         investigateWithAgent(
           database,
           tenant,
           evidence,
           version,
           audit,
+          execution,
           async (_url, init) => {
             const input = JSON.parse(String(init?.body)) as {
               store: boolean
@@ -2987,10 +3073,28 @@ test('holds competing credits across pages, investigates a version once, and fla
       trace: [expect.objectContaining({ tool: 'get_deposit' })],
       result: { recommendation: 'review-duplicate' },
     })
-    await app.operations.investigate(admin.request(), ambiguity.id)
+    const manual = await app.operations.investigate(
+      admin.request(),
+      ambiguity.id,
+    )
     await expect(
       app.operations.investigate(admin.request(), ambiguity.id),
     ).rejects.toThrow('already pending')
+    await updateAiQuotas(db, 'registered', disabled)
+    await processReconciliationInvestigation(db, manual.id, unexpectedExecution)
+    expect(calls).toBe(2)
+    expect(
+      (
+        await app.operations.reconciliationDetails(
+          admin.request(),
+          ambiguity.id,
+        )
+      ).investigations[0],
+    ).toMatchObject({ id: manual.id, status: 'failed', aiBlockReason: 'quota' })
+    await updateAiQuotas(db, 'registered', enabled)
+    await expect(
+      app.operations.investigate(admin.request(), ambiguity.id),
+    ).resolves.toMatchObject({ queued: true })
   } finally {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key]
@@ -3161,4 +3265,234 @@ test('rejects mismatched consent, enforces tenant and role boundaries, and disca
   expect(
     (await depositById(db, app.session.merchant_id, deposit.id)).state,
   ).toBe('created')
+})
+
+test('AI admissions honor the shared UTC budget, per-workspace quota and concurrency', async () => {
+  const previous = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    OPENAI_PROOF_MODEL: process.env.OPENAI_PROOF_MODEL,
+    OPENAI_RECONCILIATION_MODEL: process.env.OPENAI_RECONCILIATION_MODEL,
+    AI_SUPPORT_EMAIL: process.env.AI_SUPPORT_EMAIL,
+  }
+  process.env.OPENAI_API_KEY = 'test'
+  process.env.OPENAI_PROOF_MODEL = 'gpt-4o-mini'
+  process.env.OPENAI_RECONCILIATION_MODEL = 'gpt-4o-mini'
+  process.env.AI_SUPPORT_EMAIL = 'help@example.test'
+  try {
+    const owner = await activateOwner()
+    const auth = await service.session(owner.token())
+    const {
+      rows: [other],
+    } = await db.query<{ id: string }>(
+      "INSERT INTO merchants (slug, name) VALUES ('second-ai-workspace', 'Second') RETURNING id",
+    )
+    const proof = openAiPlan('proof')
+    const recon = openAiPlan('reconciliation')
+    if (!proof || !recon) throw new Error('Missing execution plans')
+    const admit = (
+      workspace: string,
+      feature: 'proof' | 'reconciliation',
+      id: string,
+    ) =>
+      transaction(db, (client) =>
+        admitAiExecution(
+          client,
+          workspace,
+          feature,
+          id,
+          0,
+          feature === 'proof' ? proof : recon,
+        ),
+      )
+
+    const workId = randomUUID()
+    const first = await admit(auth.merchant_id, 'proof', workId)
+    if (first.kind !== 'admitted')
+      throw new Error('Missing initial reservation')
+    expect(await admit(auth.merchant_id, 'proof', workId)).toEqual({
+      kind: 'duplicate',
+    })
+    expect(
+      await admit(auth.merchant_id, 'reconciliation', randomUUID()),
+    ).toMatchObject({ kind: 'busy' })
+
+    const execution = new PaidAiExecution(db, first.reservation)
+    await expect(
+      execution.call({}, async () => {
+        throw new Error('Provider response lost')
+      }),
+    ).rejects.toThrow('response lost')
+    await expect(
+      execution.call({}, async () => Response.json({})),
+    ).rejects.toThrow('model call limit')
+    await settleAiExecution(db, first.reservation.id, 'failed')
+    expect(await admit(auth.merchant_id, 'proof', randomUUID())).toMatchObject({
+      kind: 'quota',
+    })
+    expect(await aiOperatorStatistics(db)).toMatchObject({
+      usage: [
+        expect.objectContaining({
+          accounted_nanos: proof.perCallBound.toString(),
+          reserved_nanos: '0',
+          calls_without_cost: '1',
+        }),
+      ],
+    })
+
+    await db.query(
+      'UPDATE ai_executions SET accounted_nanos = $1 WHERE id = $2',
+      [
+        (
+          monthlyBudgetNanos -
+          recon.perCallBound * BigInt(recon.limits.modelCalls)
+        ).toString(),
+        first.reservation.id,
+      ],
+    )
+    const otherRun = await admit(other.id, 'proof', randomUUID())
+    if (otherRun.kind !== 'admitted')
+      throw new Error('Missing cross-workspace reservation')
+    expect(
+      await admit(auth.merchant_id, 'reconciliation', randomUUID()),
+    ).toMatchObject({ kind: 'budget' })
+    const controller = new AiGovernanceController(db, service)
+    await expect(controller.status(owner.request())).resolves.toMatchObject({
+      warning: true,
+      exhausted: false,
+      supportEmail: 'help@example.test',
+      percentages: { proof: 100 },
+    })
+    expect(await aiWorkspaceUsage(db, other.id, false, false)).toEqual({
+      warning: true,
+      exhausted: false,
+    })
+    await expect(controller.status({ headers: {} })).rejects.toThrow()
+
+    await db.query(
+      "UPDATE ai_executions SET deadline_at = clock_timestamp() - interval '1 minute' WHERE id = $1",
+      [otherRun.reservation.id],
+    )
+    await recoverExpiredAiExecutions(db)
+    expect(
+      await admit(auth.merchant_id, 'reconciliation', randomUUID()),
+    ).toMatchObject({ kind: 'admitted' })
+
+    await db.query(
+      "UPDATE ai_executions SET budget_month = date '2000-01-01', quota_day = date '2000-01-01', settled_at = now(), accounted_nanos = 0",
+    )
+    expect(
+      await aiWorkspaceUsage(db, auth.merchant_id, true, false),
+    ).toMatchObject({
+      warning: false,
+      percentages: { global: 0, reconciliation: 0, proof: 0 },
+    })
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+test('paused paid proof assessment preserves manual review and can be retried explicitly', async () => {
+  const admin = await activateOwner()
+  const app = await depositFixture(admin)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Paid proof fixture',
+    scopes: ['deposit:create', 'proof:upload'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  const created = await app.merchantApi.create(
+    machine(key.secret),
+    depositRequest,
+    httpStatus(),
+  )
+  const proof = await app.merchantApi.upload(
+    machine(key.secret, 'paid-proof', pdf),
+    created.id,
+  )
+  await app.proofs.process(proof.id, async () => true)
+
+  const keys = [
+    'PROOF_AI_PROVIDER',
+    'OPENAI_API_KEY',
+    'OPENAI_PROOF_MODEL',
+  ] as const
+  const previous = keys.map((name) => [name, process.env[name]] as const)
+  process.env.PROOF_AI_PROVIDER = 'openai'
+  process.env.OPENAI_API_KEY = 'test'
+  process.env.OPENAI_PROOF_MODEL = 'gpt-4o-mini'
+  let paidCalls = 0
+  const assess: typeof assessProof = (bytes, type, deposit, execution) =>
+    assessProof(bytes, type, deposit, execution, async () => {
+      paidCalls++
+      return Response.json({
+        usage: { input_tokens: 110, output_tokens: 25 },
+        output: [
+          {
+            content: [
+              {
+                type: 'output_text',
+                text: JSON.stringify({
+                  amount: 'match',
+                  currency: 'match',
+                  account: 'match',
+                  reference: 'match',
+                  date: 'absent',
+                  reason: 'Reviewed the payment proof.',
+                }),
+              },
+            ],
+          },
+        ],
+      })
+    })
+  try {
+    await updateAiQuotas(db, 'registered', {
+      reconciliation: 3,
+      proof: 0,
+      concurrent: 1,
+    })
+    await app.proofs.process(proof.id, async () => true, assess)
+    expect(paidCalls).toBe(0)
+    const detail = await app.operations.detail(admin.request(), created.id)
+    expect(detail.proofs[0]).toMatchObject({
+      status: 'assessment-error',
+      aiBlockReason: 'quota',
+    })
+    await expect(
+      app.operations.download(admin.request(), created.id, proof.id),
+    ).resolves.toBeTruthy()
+
+    await updateAiQuotas(db, 'registered', {
+      reconciliation: 3,
+      proof: 1,
+      concurrent: 1,
+    })
+    await app.proofs.retry(app.session, created.id, proof.id)
+    await app.proofs.process(proof.id, async () => true, assess)
+    await app.proofs.process(proof.id, async () => true, assess)
+    expect(paidCalls).toBe(1)
+    expect(
+      (await app.operations.detail(admin.request(), created.id)).proofs[0],
+    ).toMatchObject({
+      status: 'assessed',
+      outcome: 'credible',
+      aiBlockReason: null,
+    })
+    expect((await aiOperatorStatistics(db)).usage).toEqual([
+      expect.objectContaining({
+        feature: 'proof',
+        executions: 1,
+        input_tokens: '110',
+        output_tokens: '25',
+      }),
+    ])
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
 })
