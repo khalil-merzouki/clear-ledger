@@ -99,3 +99,20 @@ An active merchant user with the admin role. Each provisioned merchant must reta
 
 **Fresh verification**  
 Proof that the signed-in user approved one specific sensitive operation. It expires and is single-use. _Avoid_ sign-in code when referring to verification of a sensitive operation.
+
+### AI usage governance
+
+**Paid AI execution**\
+A run of a ClearLedger feature that can incur a charge from an AI provider. Usage is attributed to the responsible workspace and feature.
+
+**Global AI budget**\
+The shared US$20 monthly spending limit for paid AI executions across ClearLedger.
+
+**AI cost reservation**\
+An amount set aside from the global AI budget to cover the estimated cost of an admitted AI execution.
+
+**Workspace AI quota**\
+The usage allowance that applies to a guest or registered workspace. The global AI budget takes precedence over that allowance.
+
+**Platform administrator**\
+An operator with authority to manage AI quotas and monitor AI usage across ClearLedger workspaces.

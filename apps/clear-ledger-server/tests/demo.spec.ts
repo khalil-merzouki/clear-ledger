@@ -1,3 +1,4 @@
+import { aiGovernanceMigration } from '../src/ai-governance/migration'
 import { reconciliationMigration } from '../src/deposit/reconciliation-migration'
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
 import { randomUUID } from 'node:crypto'
@@ -100,7 +101,8 @@ test.beforeEach(async () => {
       sql === demoMigration ||
       sql === openBankingMigration ||
       sql === sandboxDemoMigration ||
-      sql === reconciliationMigration
+      sql === reconciliationMigration ||
+      sql === aiGovernanceMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }

@@ -88,6 +88,7 @@ const investigationSchema = z.object({
   dueAt: timestamp,
   createdAt: timestamp,
   result: findingSchema.nullable(),
+  aiBlockReason: z.enum(['budget', 'quota']).nullish(),
   trace: z
     .array(z.object({ tool: z.string(), result: z.unknown() }))
     .optional(),
@@ -188,6 +189,7 @@ export const detailSchema = z.object({
       contentType: z.string(),
       outcome: z.string().nullable(),
       assessment: z.string().nullable(),
+      aiBlockReason: z.enum(['budget', 'quota']).nullish(),
       createdAt: timestamp,
     }),
   ),

@@ -78,3 +78,22 @@ The included Compose environment is for localhost. For deployment, terminate HTT
 Every actionable exception starts with a deterministic evidence review. When more investigation could help, the worker can use a model with structured output and read-only tools for merchant-scoped deposit facts, bank transactions, policy, and history. Set `OPENAI_RECONCILIATION_MODEL` and `OPENAI_API_KEY` in the worker environment to enable the full agent. The same Compose command passes these settings to the worker.
 
 Deposit and reconciliation details show the outcome, suggested action, and evidence references. Supervisors and admins can inspect tool history and request another run. Automatic full-agent runs are limited to three per exception in a rolling 24-hour period, with one additional operator-requested run. The shared merchant cap is 50. Each run has up to eight tool calls and 60 seconds. Operators can review and act on exceptions whenever the agent is unavailable.
+
+## Paid AI governance
+
+The [US$20 budget](adr/0013-reserve-paid-ai-cost-in-postgresql.md) resets on the first of every UTC month. Automatic investigations wait for capacity and reconsider the latest evidence. An operator can explicitly retry a blocked manual investigation. A proof awaiting paid assessment remains available for manual review. Reconciliation allows nine model calls, eight tool calls, 3,000 generated tokens per call, and 60 seconds per run. Proof assessment allows one model call, 800 generated tokens, and 60 seconds.
+
+A guest workspace starts with one paid reconciliation investigation per session. A registered workspace starts with three paid reconciliation investigations and one paid proof assessment per UTC day. Paid proof assessment is unavailable to guests by default. Each workspace starts with one concurrent paid execution. A platform administrator can change the quotas and inspect platform-wide usage through the operator command.
+
+Merchant Settings shows merchant administrators the global budget and their own workspace usage as percentages. When 20% or less of the global budget remains, an in-app alert advises all workspace roles that automatic AI investigations may pause and asks them to notify their merchant administrator. When a budget or usage allowance blocks paid AI, the affected screen shows the paused status and a contact link using `AI_SUPPORT_EMAIL`. Automatic email notifications are deferred.
+
+Set `AI_SUPPORT_EMAIL` in the Compose `.env` and recreate the server to display the contact link. The worker accepts `gpt-5.4-mini`, `gpt-4o-mini`, and `gpt-4.1-mini` or their pinned snapshots for the existing OpenAI model settings. It reserves at the model's full input context limit and standard token rates, using the same bound for images and PDFs. Per-call cost is estimated from reported usage, including cached tokens when reported. Calls with unknown usage retain their conservative cost in the budget. Update the rate table when changing provider rates or adding models. [OpenAI pricing](https://developers.openai.com/api/docs/pricing?latest-pricing-expanded=true)
+
+Platform administrators with deployment access can inspect or update governance from the server container. The quota fields are reconciliation investigations, proof assessments, and concurrent executions in that order. The statistics report separates reserved, accounted, and token-estimated costs in USD nanodollars.
+
+```sh
+docker-compose exec server pnpm ai:governance stats
+docker-compose exec server pnpm ai:governance stats 2026-12
+docker-compose exec server pnpm ai:governance set-quota guest 1 0 1
+docker-compose exec server pnpm ai:governance set-quota registered 3 1 1
+```

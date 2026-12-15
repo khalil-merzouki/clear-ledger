@@ -733,6 +733,31 @@ svg {
   margin: 0 auto;
   padding: 31px 32px 40px;
 }
+.ai-budget-warning {
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  border: 1px solid #aa7b37;
+  border-radius: 8px;
+  background: #312719;
+  color: #ffe4ae;
+}
+.ai-budget-warning p {
+  margin: 4px 0 0;
+}
+.ai-usage-percentages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 12px 0 20px;
+}
+.ai-usage-percentages dt {
+  color: var(--muted);
+}
+.ai-usage-percentages dd {
+  margin: 4px 0 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 .page-heading {
   display: flex;
   align-items: flex-end;

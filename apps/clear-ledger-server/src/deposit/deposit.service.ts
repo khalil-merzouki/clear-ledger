@@ -262,7 +262,8 @@ export class DepositService {
           [id],
         ),
         this.db.query(
-          `SELECT id, status, content_type AS "contentType", outcome, assessment, created_at AS "createdAt"
+          `SELECT id, status, content_type AS "contentType", outcome, assessment, created_at AS "createdAt",
+            ai_block_reason AS "aiBlockReason"
         FROM deposit_proofs WHERE deposit_id = $1 ORDER BY created_at DESC, id DESC`,
           [id],
         ),

@@ -38,6 +38,7 @@ import { OpenBankingController } from './open-banking/controller'
 import { createBankProvider } from './open-banking/plaid'
 import { BANK_PROVIDER } from './open-banking/provider'
 import { SandboxDemo, SandboxDemoController } from './open-banking/sandbox-demo'
+import { AiGovernanceController } from './ai-governance/controller'
 
 const POSTGRES = Symbol('PostgreSQL')
 const CACHE = Symbol('Redis')
@@ -139,6 +140,7 @@ export class HealthController {
     DemoController,
     OpenBankingController,
     SandboxDemoController,
+    AiGovernanceController,
   ],
   providers: [
     Dependencies,

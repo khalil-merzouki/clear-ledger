@@ -89,7 +89,8 @@ async function investigationResults(
   return (
     await db.query(
       `SELECT id, status, evidence_version AS "evidenceVersion", created_at AS "createdAt",
-       completed_at AS "completedAt", due_at AS "dueAt", agent_started_at IS NOT NULL AS "usedAgent", result
+       completed_at AS "completedAt", due_at AS "dueAt", agent_started_at IS NOT NULL AS "usedAgent", result,
+       ai_block_reason AS "aiBlockReason"
        ${detailed ? ', evidence, trace, requested_by AS "requestedBy"' : ''}
      FROM reconciliation_investigations WHERE merchant_id = $1 AND exception_id = $2
      ORDER BY created_at DESC, id LIMIT 21 OFFSET $3`,

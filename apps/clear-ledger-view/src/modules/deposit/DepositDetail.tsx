@@ -4,6 +4,7 @@ import {
 } from './ReconciliationFindings'
 import { Check, ChevronLeft, ChevronRight, Copy, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { AiSupportLink } from '../ai-governance/AiUsage'
 import {
   api,
   message,
@@ -606,8 +607,13 @@ export function DepositDetail({
                 {!view.proofs.length && <p>No proof submitted.</p>}
                 {view.proofs.map((proof) => (
                   <div key={proof.id} className="assessment">
-                    <strong>{proof.outcome ?? proof.status}</strong>
+                    <strong>
+                      {proof.aiBlockReason
+                        ? 'AI proof assessment paused'
+                        : (proof.outcome ?? proof.status)}
+                    </strong>
                     <p>{proof.assessment}</p>
+                    {proof.aiBlockReason && <AiSupportLink />}
                     <small>
                       {formatDate(proof.createdAt)}{' '}
                       {formatTime(proof.createdAt)}
