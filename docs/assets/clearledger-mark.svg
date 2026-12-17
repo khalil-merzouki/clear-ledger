@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
+  <title>ClearLedger</title>
+  <rect width="72" height="72" rx="20" fill="#1264be" />
+  <path
+    d="M22 30h28L36 21 22 30Zm4 7v12m7-12v12m6-12v12m7-12v12M21 54h30"
+    fill="none"
+    stroke="#fff"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="2.8"
+  />
+</svg>
