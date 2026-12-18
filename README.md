@@ -7,7 +7,7 @@
 <p align="center"><strong>Bank-transfer deposits from request to reconciliation</strong></p>
 
 <p align="center">
-  <a href="#visuals">Visuals</a> · <a href="#tech-stack">Tech stack</a> · <a href="#try-it-locally">Try the demo</a>
+  <a href="#visuals">Visuals</a> · <a href="#architecture">Architecture</a> · <a href="#tech-stack">Tech stack</a> · <a href="#try-it-locally">Try the demo</a>
 </p>
 
 ## The problem
@@ -67,6 +67,33 @@ flowchart LR
     </tr>
   </tbody>
 </table>
+
+## Architecture
+
+Nginx serves the React backoffice and routes API traffic to NestJS. A separate worker processes proofs, bank receipts, and recovery jobs in the background.
+
+```mermaid
+flowchart TB
+    Merchant["Merchant app"] -->|"Scoped API key"| Gateway["Nginx"]
+    Operator["Operator browser"] --> Gateway
+    Gateway -->|"Serves"| Web["React backoffice"]
+    Gateway -->|"Routes /api"| API["NestJS API"]
+    API --> Database[("PostgreSQL")]
+    API --> Proofs[("Private proof storage")]
+    Database <-->|"Pending work and results"| Worker["Background worker"]
+    Worker <-->|"Dispatches and processes jobs"| Queue[("BullMQ on Redis")]
+    Worker -->|"Reads proof files"| Proofs
+    Worker -->|"Scans uploads"| Scanner["ClamAV"]
+```
+
+### Design decisions
+
+- **Merchant-scoped access.** Merchant apps use scoped API keys. Operators use browser sessions with role-based access and fresh verification for sensitive actions. The backoffice receives live deposit updates through the API.
+- **Durable records and background jobs.** PostgreSQL keeps the original payment instructions, deposit history, and pending work. A retry can return the original deposit with the same instructions. The worker dispatches jobs through BullMQ, scans proofs before assessment, and saves results back to PostgreSQL.
+- **Separate approval and bank reconciliation.** Customer proofs support operator review. Bank evidence comes from simulated receipts or Plaid Sandbox. ClearLedger records approval and reconciliation independently so a bank correction can flag an allocation for review while preserving the original decision.
+- **Shared backoffice UI.** The operator and demo views use the same workspace shell and page headings. Shared styles give their buttons, tables, status indicators, and detail drawers a consistent appearance.
+
+[Developer guide and system design](docs/development.md#system-design) · [Architecture decision records](docs/adr/)
 
 ## Tech stack
 

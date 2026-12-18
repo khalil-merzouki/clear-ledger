@@ -49,10 +49,9 @@ flowchart LR
     API --> Redis[("Redis")]
     API --> Mail["SMTP · Mailpit locally"]
     API --> Store[("Private proof storage")]
-    API --> Queue["BullMQ queue"]
-    Queue --> Worker["Background worker"]
-    Worker --> PG
-    Worker --> Redis
+    Worker["Background worker"] <-->|"Reads pending work and records results"| PG
+    Worker <-->|"Dispatches and processes jobs"| Queue["BullMQ queue"]
+    Queue --> Redis
     Worker --> Store
     Worker --> Scanner["ClamAV scanner"]
     Worker --> AI["OpenAI Responses API · optional"]
