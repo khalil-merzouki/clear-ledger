@@ -1,6 +1,6 @@
 # User Management
 
-See the [functional requirements](https://app.notion.com/p/4212db5d7274818f8500e66ef27faf44) and the [local test walkthrough](../README.md#try-user-management).
+See the [functional requirements](https://app.notion.com/p/4212db5d7274818f8500e66ef27faf44) and the [local admin setup](development.md#provision-a-merchant-admin).
 
 ## Account lifecycle
 
