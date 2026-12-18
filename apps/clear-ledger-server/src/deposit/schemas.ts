@@ -157,7 +157,58 @@ const keyScopes = z
     'Simulator credentials must have their own scope',
   )
 const versioned = { depositId: id, version: z.int().min(0), reason }
+const versionedReceipt = {
+  ...versioned,
+  receiptId: id,
+  evidenceRevision: z.int().positive(),
+}
+const reconciliationChanges = [
+  z.strictObject({
+    action: z.literal('reconcile-transaction'),
+    ...versionedReceipt,
+  }),
+  z.strictObject({
+    action: z.literal('reverse-reconciliation'),
+    ...versionedReceipt,
+  }),
+  z.strictObject({
+    action: z.literal('record-late-payment'),
+    ...versionedReceipt,
+    disposition: z.enum([
+      'refund-handled-externally',
+      'other-external-resolution',
+    ]),
+  }),
+] as const
+export type ReconciliationChange = z.output<
+  (typeof reconciliationChanges)[number]
+>
+export function isReconciliationChange(
+  change: SensitiveChange,
+): change is ReconciliationChange {
+  return (
+    change.action === 'reconcile-transaction' ||
+    change.action === 'reverse-reconciliation' ||
+    change.action === 'record-late-payment'
+  )
+}
+export const reconciliationFilter = z
+  .strictObject({
+    page: z.coerce.number().int().min(1).max(10_000).default(1),
+    search: z.string().trim().max(120).default(''),
+    depositPage: z.coerce.number().int().min(1).max(10_000).optional(),
+    transactionPage: z.coerce.number().int().min(1).max(10_000).optional(),
+    depositSearch: z.string().trim().max(120).optional(),
+    transactionSearch: z.string().trim().max(120).optional(),
+    from: z.iso.date().optional(),
+    through: z.iso.date().optional(),
+  })
+  .refine(
+    (value) => !value.from || !value.through || value.from <= value.through,
+  )
+export type ReconciliationFilter = z.output<typeof reconciliationFilter>
 export const depositSensitive = z.discriminatedUnion('action', [
+  ...reconciliationChanges,
   z.strictObject({
     action: z.literal('dismiss-unmatched'),
     receiptId: id,

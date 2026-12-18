@@ -5,16 +5,26 @@ export const BANK_PROVIDER = Symbol('Open banking provider')
 
 export type BankItem = { id: string; token: string }
 export type BankAccount = { id: string; iban: string; currency: string | null }
-export type BankCredit = {
+export type ImportedBankTransaction = {
   id: string | null
   references: string[]
+  reportedReference?: string
   amountMinor: number
   currency: Currency
   date: string
+  timestamp: string | null
+  authorizedAt: string | null
+  pending: boolean
+  direction: 'credit' | 'debit'
+  pendingId?: string
+  reversesId?: string
+  documentedFeeMinor?: number
+  executedRate?: string
 }
 export type BankPage = {
-  credits: BankCredit[]
+  transactions: ImportedBankTransaction[]
   removed: string[]
+  invalidated: string[]
   cursor: string
   more: boolean
   historyReady: boolean

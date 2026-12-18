@@ -1,3 +1,4 @@
+import { ReconciliationCases } from './ReconciliationCases'
 import { StepUp, type VerifiedAction } from '../user-management/StepUp'
 import { useEffect, useState, type FormEvent } from 'react'
 import { z } from 'zod'
@@ -116,7 +117,7 @@ export function Reconciliation() {
       reason: reason.data,
     } as const
     setVerify({
-      title: 'Resolve the unmatched receipt without allocating it',
+      title: 'Record an unmatched transaction disposition',
       operation: { kind: 'deposit-sensitive', change },
       execute: async (grant) => {
         await post('operations/deposit-changes', { grant, change })
@@ -147,6 +148,11 @@ export function Reconciliation() {
         )}
       </PageHeading>
       <BankConnectionsOverview enabled={Boolean(role) && !isDemo} />
+      <ReconciliationCases
+        elevated={(role === 'admin' || role === 'supervisor') && !isDemo}
+        openDeposit={setSelected}
+        reviewTransaction={setDismiss}
+      />
       {error && (
         <p role="alert" className="error">
           {error}
@@ -248,7 +254,16 @@ export function Reconciliation() {
                   </td>
                   <td>{formatMoney(receipt.amount, receipt.currency)}</td>
                   <td>
-                    {receipt.status}
+                    {receipt.bankStatus && receipt.bankStatus !== 'booked'
+                      ? receipt.bankStatus
+                      : receipt.status}
+                    {receipt.source && (
+                      <span className="cell-sub">
+                        {receipt.source === 'plaid-sandbox'
+                          ? 'Plaid Sandbox'
+                          : 'Simulator'}
+                      </span>
+                    )}
                     {receipt.reviewReason && <p>{receipt.reviewReason}</p>}
                   </td>
                   <td>
@@ -263,6 +278,7 @@ export function Reconciliation() {
                       </button>
                     )}
                     {role !== 'agent' &&
+                      receipt.source !== 'plaid-sandbox' &&
                       ['unmatched', 'processing-error'].includes(
                         receipt.status,
                       ) && (

@@ -1,6 +1,13 @@
+import {
+  evaluateDeposit,
+  lockReconciliation,
+  receiptEvidence,
+  recordException,
+  recordReceiptRevision,
+} from '../deposit/reconciliation-engine'
 import { randomUUID } from 'node:crypto'
 import type { Queue } from 'bullmq'
-import { logEvent } from '../deposit/store'
+import { logEvent, type ReceiptRow } from '../deposit/store'
 import {
   transaction,
   type IdentityDatabase,
@@ -9,7 +16,7 @@ import {
 import { digest } from '../user-management/security'
 import {
   BankProviderError,
-  type BankCredit,
+  type ImportedBankTransaction,
   type BankProvider,
 } from './provider'
 
@@ -21,9 +28,7 @@ type Run = {
   provider_account_id: string
   cursor: string | null
   history_ready: boolean
-  history_from: string
   failures: number
-  fetch_credits: boolean
   iban: string
 }
 
@@ -40,120 +45,203 @@ function externalId(run: Run, creditId: string) {
   return 'ob-' + digest(JSON.stringify([run.account_id, creditId]))
 }
 
-async function flagCorrection(
+type ProviderChange = 'removed' | 'reversed' | 'unsupported'
+
+async function recordProviderChange(
   db: IdentityQuery,
   run: Run,
   id: string,
-  reason: string,
+  status: ProviderChange,
 ) {
-  const changed = await db.query<{ id: string; candidate_id: string | null }>(
-    `UPDATE bank_receipts SET review_reason = $4,
-       status = CASE WHEN status = 'pending' THEN 'mismatch' ELSE status END
-     WHERE merchant_id = $1 AND bank_account_id = $2 AND external_id = $3
-       AND review_reason IS DISTINCT FROM $4
-     RETURNING id, candidate_id`,
-    [run.merchant_id, run.account_id, externalId(run, id), reason],
-  )
-  const receipt = changed.rows[0]
-  if (receipt)
-    await logEvent(
-      db,
+  const change = await db.query<ReceiptRow>(
+    `UPDATE bank_receipts SET bank_status = $4, evidence_revision = evidence_revision + 1,
+       review_reason = $5
+     WHERE merchant_id = $1 AND bank_account_id = $2 AND external_id = $3 AND bank_status <> $4
+     RETURNING *, bank_date::text AS bank_date`,
+    [
       run.merchant_id,
-      receipt.candidate_id,
-      'open-banking',
-      'receipt-provider-correction',
-      receipt.id,
-    )
+      run.account_id,
+      externalId(run, id),
+      status,
+      status === 'removed'
+        ? 'The bank removed this transaction.'
+        : status === 'reversed'
+          ? 'The bank reversed this transaction.'
+          : 'The bank changed transaction eligibility.',
+    ],
+  )
+  const receipt = change.rows[0]
+  if (!receipt) return
+  await recordReceiptRevision(db, receipt)
+  await recordReceiptException(db, receipt, [])
+  await logEvent(
+    db,
+    run.merchant_id,
+    receipt.allocated_id ?? receipt.candidate_id,
+    'open-banking',
+    'receipt-provider-correction',
+    receipt.id,
+  )
 }
 
-async function recordCredit(db: IdentityQuery, run: Run, credit: BankCredit) {
-  if (credit.date < run.history_from) return
-  const { rows } = await db.query<{
-    id: string
-    reference: string
-    created_date: string
-  }>(
-    `SELECT id, transfer_reference AS reference, (created_at AT TIME ZONE 'UTC')::date::text AS created_date
-     FROM deposits WHERE merchant_id = $1 AND transfer_reference = ANY($2::text[])
-     ORDER BY (receiving_account_id = $3) DESC, id`,
-    [run.merchant_id, credit.references, run.account_id],
+async function recordReceiptException(
+  db: IdentityQuery,
+  receipt: ReceiptRow,
+  reasons: string[],
+  related: ReceiptRow[] = [],
+) {
+  await recordException(
+    db,
+    receipt.merchant_id,
+    { receiptId: receipt.id },
+    {
+      reasons,
+      deposit: null,
+      transactions: [receipt, ...related].map(receiptEvidence),
+      policy: null,
+    },
   )
-  const candidate = rows[0]
-  if (!candidate) return
-  const fingerprint = digest(
-    JSON.stringify([
-      candidate.reference,
-      credit.amountMinor,
-      credit.currency,
-      credit.date,
-    ]),
-  )
-  const id = credit.id ? externalId(run, credit.id) : 'ob-review-' + fingerprint
-  const previous = await db.query<{
-    external_id: string
-    fingerprint: string
-    provider_item_id: string
-  }>(
-    `SELECT external_id, fingerprint, provider_item_id FROM bank_receipts
-     WHERE merchant_id = $1 AND bank_account_id = $2
-       AND (external_id = $3 OR (fingerprint = $4 AND
-         (provider_item_id <> $5 OR $6 OR left(external_id, 10) = 'ob-review-')))
-     ORDER BY (external_id = $3) DESC, created_at LIMIT 1`,
-    [run.merchant_id, run.account_id, id, fingerprint, run.item_id, !credit.id],
-  )
-  const existing = previous.rows[0]
-  if (existing) {
-    if (
-      credit.id &&
-      existing.external_id === id &&
-      existing.fingerprint !== fingerprint
-    )
-      await flagCorrection(
-        db,
-        run,
-        credit.id,
-        'The bank changed this transaction after it was imported.',
-      )
-    return
-  }
+}
 
-  let review: string | null = null
-  if (!credit.id) review = 'The bank did not supply a reliable transaction ID.'
-  else if (rows.length > 1)
-    review = 'The transfer contains references to more than one deposit.'
-  else if (credit.date < candidate.created_date)
-    review = 'The bank booked the transfer before the deposit was created.'
-
-  const inserted = await db.query<{ id: string }>(
+async function recordTransaction(
+  db: IdentityQuery,
+  run: Run,
+  incoming: ImportedBankTransaction,
+) {
+  const references = incoming.references.slice().sort()
+  const providerId = incoming.id
+  const fingerprint = digest(JSON.stringify(incoming))
+  const id = providerId
+    ? externalId(run, providerId)
+    : 'ob-review-' + digest(JSON.stringify([run.account_id, fingerprint]))
+  const previous = await db.query<ReceiptRow>(
+    `SELECT *, bank_date::text AS bank_date FROM bank_receipts
+      WHERE merchant_id = $1 AND bank_account_id = $2 AND external_id = $3`,
+    [run.merchant_id, run.account_id, id],
+  )
+  const overlap =
+    providerId && incoming.direction === 'credit' && !incoming.pending
+      ? (
+          await db.query<ReceiptRow>(
+            `SELECT *, bank_date::text AS bank_date FROM bank_receipts
+       WHERE merchant_id = $1 AND bank_account_id = $2 AND external_id <> $3
+         AND provider_item_id <> $4 AND bank_date = $5 AND amount_minor = $6 AND currency = $7
+         AND bank_status = 'booked' AND bank_direction = 'credit' AND bank_references = $8::text[]
+         AND ($8::text[] <> '{}' OR reference = $9)
+         AND status <> 'resolved' AND provider_item_id IS NOT NULL
+       ORDER BY id LIMIT 20`,
+            [
+              run.merchant_id,
+              run.account_id,
+              id,
+              run.item_id,
+              incoming.date,
+              incoming.amountMinor,
+              incoming.currency,
+              references,
+              incoming.reportedReference ?? '',
+            ],
+          )
+        ).rows
+      : []
+  const review = !providerId
+    ? 'The bank did not supply a reliable transaction ID.'
+    : overlap.length &&
+        (!previous.rowCount ||
+          previous.rows[0].review_reason ===
+            'Possible duplicate across bank connections.')
+      ? 'Possible duplicate across bank connections.'
+      : null
+  const booking = incoming.pending ? 'pending' : 'booked'
+  const {
+    rows: [receipt],
+  } = await db.query<ReceiptRow>(
     `INSERT INTO bank_receipts (merchant_id, external_id, fingerprint, reference, iban, amount_minor,
-        currency, received_at, status, actor, bank_account_id, provider_item_id, review_reason, candidate_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'open-banking',$10,$11,$12,$13)
-     ON CONFLICT (merchant_id, external_id) DO NOTHING RETURNING id`,
+       currency, received_at, status, actor, bank_account_id, provider_item_id, review_reason,
+       bank_status, bank_direction, bank_references, bank_date, bank_timestamp, bank_authorized_at,
+       reliable_identity, fee_minor, fx_rate)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce($15::timestamptz, $14::date::timestamp AT TIME ZONE 'UTC'),
+       CASE WHEN $11::text = 'pending' THEN 'unmatched' WHEN $10::text IS NOT NULL THEN 'mismatch' ELSE 'unmatched' END,
+       'open-banking',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+     ON CONFLICT (merchant_id, external_id) DO UPDATE SET fingerprint = excluded.fingerprint,
+       status = CASE WHEN bank_receipts.status = 'resolved' AND NOT bank_receipts.terminal_disposition
+         THEN excluded.status ELSE bank_receipts.status END,
+       reference = excluded.reference, amount_minor = excluded.amount_minor, currency = excluded.currency,
+       received_at = excluded.received_at, provider_item_id = excluded.provider_item_id,
+       review_reason = excluded.review_reason, bank_status = excluded.bank_status,
+       bank_direction = excluded.bank_direction, bank_references = excluded.bank_references,
+       bank_date = excluded.bank_date, bank_timestamp = excluded.bank_timestamp,
+       bank_authorized_at = excluded.bank_authorized_at, reliable_identity = excluded.reliable_identity,
+       fee_minor = excluded.fee_minor, fx_rate = excluded.fx_rate,
+       evidence_revision = bank_receipts.evidence_revision + 1
+     WHERE bank_receipts.bank_account_id = $8 AND (bank_receipts.amount_minor, bank_receipts.currency, bank_receipts.reference, bank_receipts.review_reason,
+       bank_receipts.bank_status, bank_receipts.bank_direction, bank_receipts.bank_references,
+       bank_receipts.bank_date, bank_receipts.bank_timestamp, bank_receipts.bank_authorized_at,
+       bank_receipts.reliable_identity, bank_receipts.fee_minor, bank_receipts.fx_rate)
+     IS DISTINCT FROM (excluded.amount_minor, excluded.currency, excluded.reference, excluded.review_reason, excluded.bank_status,
+       excluded.bank_direction, excluded.bank_references, excluded.bank_date, excluded.bank_timestamp,
+       excluded.bank_authorized_at, excluded.reliable_identity, excluded.fee_minor, excluded.fx_rate)
+     RETURNING *, bank_date::text AS bank_date`,
     [
       run.merchant_id,
       id,
       fingerprint,
-      candidate.reference,
+      incoming.reportedReference || references[0] || '',
       run.iban,
-      credit.amountMinor,
-      credit.currency,
-      new Date(credit.date + 'T00:00:00Z'),
-      review ? 'mismatch' : 'pending',
+      incoming.amountMinor,
+      incoming.currency,
       run.account_id,
       run.item_id,
       review,
-      candidate.id,
+      booking,
+      incoming.direction,
+      references,
+      incoming.date,
+      incoming.timestamp,
+      incoming.authorizedAt,
+      Boolean(providerId),
+      incoming.documentedFeeMinor ?? null,
+      incoming.executedRate ?? null,
     ],
   )
-  if (inserted.rows[0])
-    await logEvent(
-      db,
-      run.merchant_id,
-      candidate.id,
-      'open-banking',
-      'receipt-imported',
-      inserted.rows[0].id,
+  if (receipt) {
+    await recordReceiptRevision(db, receipt)
+    if (receipt.evidence_revision === 1)
+      await logEvent(
+        db,
+        run.merchant_id,
+        null,
+        'open-banking',
+        'receipt-imported',
+        receipt.id,
+      )
+    else
+      await logEvent(
+        db,
+        run.merchant_id,
+        receipt.allocated_id ?? receipt.candidate_id,
+        'open-banking',
+        'receipt-provider-correction',
+        receipt.id,
+      )
+  } else if (
+    previous.rows[0] &&
+    previous.rows[0].provider_item_id !== run.item_id
+  ) {
+    await db.query(
+      'UPDATE bank_receipts SET provider_item_id = $2 WHERE id = $1',
+      [previous.rows[0]?.id, run.item_id],
     )
+  }
+  const current = receipt ?? previous.rows[0]
+  if (current && !incoming.pending && current.status !== 'resolved') {
+    const reasons = !providerId
+      ? ['transaction-identity']
+      : overlap.length && review
+        ? ['uncertain-duplicate']
+        : []
+    await recordReceiptException(db, current, reasons, overlap)
+  }
 }
 
 export class BankSync {
@@ -203,10 +291,7 @@ export class BankSync {
        FROM receiving_accounts a
        WHERE a.id = c.account_id AND c.account_id = $1 AND c.provider = $3 AND c.status = 'connected'
          AND c.next_sync_at <= now() AND (c.sync_run_until IS NULL OR c.sync_run_until <= now())
-       RETURNING c.*, c.history_from::text AS history_from, a.iban, (c.initial_sync OR EXISTS (
-         SELECT 1 FROM deposits d WHERE d.merchant_id = c.merchant_id AND d.receiving_account_id = c.account_id
-           AND d.state IN ('created', 'pre-confirmed', 'to-claim')
-       )) AS fetch_credits`,
+       RETURNING c.*, a.iban`,
       [accountId, runId, this.provider.name],
     )
     const run = claimed.rows[0]
@@ -216,20 +301,8 @@ export class BankSync {
         id: run.item_id,
         token: this.provider.unseal(run.access_token),
       }
-      if (!run.fetch_credits) {
-        await this.provider.check(item)
-        await this.db.query(
-          `UPDATE bank_connections SET next_sync_at = CASE WHEN sandbox_sync_until > now()
-            THEN least(sandbox_sync_until, now() + interval '5 seconds') ELSE now() + interval '6 hours' END,
-            failures = 0, sync_run_id = NULL, sync_run_until = NULL
-           WHERE account_id = $1 AND sync_run_id = $2`,
-          [accountId, runId],
-        )
-        return
-      }
-
-      const credits = new Map<string, BankCredit>()
-      const removed = new Set<string>()
+      const transactions = new Map<string, ImportedBankTransaction>()
+      const changes = new Map<string, ProviderChange>()
       const cursors = new Set([run.cursor])
       let cursor = run.cursor
       let historyReady = run.history_ready
@@ -245,13 +318,21 @@ export class BankSync {
           run.provider_account_id,
           cursor,
         )
-        for (const id of page.removed) {
-          removed.add(id)
-          credits.delete(id)
+        for (const [ids, change] of [
+          [page.removed, 'removed'],
+          [page.invalidated, 'unsupported'],
+        ] as const) {
+          for (const id of ids) {
+            changes.set(id, change)
+            transactions.delete(id)
+          }
         }
-        for (const credit of page.credits) {
-          if (credit.id) removed.delete(credit.id)
-          credits.set(credit.id ?? JSON.stringify(credit), credit)
+        for (const transaction of page.transactions) {
+          if (transaction.id) changes.delete(transaction.id)
+          transactions.set(
+            transaction.id ?? JSON.stringify(transaction),
+            transaction,
+          )
         }
         cursor = page.cursor || cursor
         historyReady ||= page.historyReady
@@ -260,21 +341,23 @@ export class BankSync {
         cursors.add(cursor)
       }
       await transaction(this.db, async (db) => {
+        await lockReconciliation(db, run.merchant_id)
         const active = await db.query(
           `SELECT 1 FROM bank_connections WHERE account_id = $1 AND sync_run_id = $2
            AND status = 'connected' FOR UPDATE`,
           [accountId, runId],
         )
         if (!active.rowCount) return
-        for (const id of removed)
-          await flagCorrection(
-            db,
-            run,
-            id,
-            'The bank withdrew or changed this transaction.',
-          )
-        for (const credit of credits.values())
-          await recordCredit(db, run, credit)
+        for (const [id, change] of changes)
+          await recordProviderChange(db, run, id, change)
+        for (const incoming of transactions.values())
+          await recordTransaction(db, run, incoming)
+        for (const incoming of transactions.values()) {
+          if (incoming.pendingId)
+            await recordProviderChange(db, run, incoming.pendingId, 'removed')
+          if (incoming.reversesId)
+            await recordProviderChange(db, run, incoming.reversesId, 'reversed')
+        }
         await db.query(
           `UPDATE bank_connections SET cursor = $3, history_ready = $4, initial_sync = NOT $4,
             last_sync_at = CASE WHEN $4 THEN now() ELSE last_sync_at END,
@@ -285,6 +368,17 @@ export class BankSync {
            WHERE account_id = $1 AND sync_run_id = $2`,
           [accountId, runId, cursor, historyReady],
         )
+        if (!historyReady) return
+        const affected = await db.query<{ id: string }>(
+          `SELECT d.id FROM deposits d WHERE d.merchant_id = $1 AND
+            ((d.receiving_account_id = $2 AND d.state NOT IN ('failed','rejected')) OR EXISTS (
+              SELECT 1 FROM bank_receipts r WHERE r.bank_account_id = $2 AND r.merchant_id = $1
+                AND (r.candidate_id = d.id OR r.allocated_id = d.id OR r.bank_references @> ARRAY[d.transfer_reference])
+            )) ORDER BY d.id`,
+          [run.merchant_id, run.account_id],
+        )
+        for (const { id } of affected.rows)
+          await evaluateDeposit(db, run.merchant_id, id)
       })
     } catch (failure) {
       const reconnect =

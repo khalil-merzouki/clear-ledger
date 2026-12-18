@@ -5,6 +5,7 @@ import {
   useLocation,
 } from '@tanstack/react-router'
 import { useEffect } from 'react'
+import { AiUsageProvider } from '../modules/ai-governance/AiUsage'
 import { useDepositUpdates } from '../modules/deposit/deposit-store'
 import { AuthCard } from '../modules/user-management/AuthPages'
 import type { Session } from '../modules/user-management/api'
@@ -109,6 +110,12 @@ function TenantWorkspace({
     }
   }, [user.isDemo, user.merchant.id])
   return (
-    <WorkspaceShell pathname={pathname} user={user} reviewCount={reviewCount} />
+    <AiUsageProvider key={`${user.id}:${user.merchant.id}`} role={user.role}>
+      <WorkspaceShell
+        pathname={pathname}
+        user={user}
+        reviewCount={reviewCount}
+      />
+    </AiUsageProvider>
   )
 }

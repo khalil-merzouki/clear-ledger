@@ -9,6 +9,13 @@ import {
   type Scope,
 } from './schemas'
 
+export type ReconciliationStatus =
+  | 'awaiting-funds'
+  | 'evidence-unavailable'
+  | 'unreconciled'
+  | 'reconciled'
+  | 'review-required'
+
 export interface DepositRow {
   id: string
   merchant_id: string
@@ -30,6 +37,7 @@ export interface DepositRow {
   claim_due_at: Date | null
   failure_reason: string | null
   confirmation_kind: string | null
+  reconciliation_status: ReconciliationStatus
 }
 
 export type Principal = { id: string; merchant_id: string; scopes: Scope[] }
@@ -52,6 +60,16 @@ export interface ReceiptRow {
   received_at: Date
   bank_account_id?: string | null
   review_reason?: string | null
+  bank_status: 'booked' | 'pending' | 'removed' | 'reversed' | 'unsupported'
+  bank_direction: 'credit' | 'debit'
+  bank_references: string[]
+  bank_date: string | Date | null
+  bank_timestamp: Date | null
+  bank_authorized_at: Date | null
+  reliable_identity: boolean
+  evidence_revision: number
+  allocated_revision: number | null
+  provider_item_id: string | null
 }
 
 export const openStates = ['created', 'pre-confirmed', 'to-claim'] as const
@@ -78,6 +96,7 @@ export function publicDeposit(row: DepositRow) {
     replacesDepositId: row.replaces_id,
     failureReason: row.failure_reason,
     confirmationKind: row.confirmation_kind,
+    reconciliationStatus: row.reconciliation_status,
     instructions: {
       receivingAccountId: row.receiving_account_id,
       accountCurrency: row.account_currency,
@@ -106,6 +125,11 @@ export function publicReceipt(row: ReceiptRow) {
         : row.status,
     candidateId: row.candidate_id,
     allocatedDepositId: row.allocated_id,
+    bankStatus: row.bank_status,
+    direction: row.bank_direction,
+    evidenceRevision: row.evidence_revision,
+    reliableIdentity: row.reliable_identity,
+    source: row.bank_account_id ? 'plaid-sandbox' : 'simulator',
     ...(row.review_reason ? { reviewReason: row.review_reason } : {}),
   }
 }
@@ -176,7 +200,7 @@ export async function transition(
       : 'UTC'
   const result = await db.query<DepositRow>(
     `
-    UPDATE deposits SET state = $3, version = version + 1,
+    UPDATE deposits SET state = $3, version = version + 1, reconciliation_checked_at = NULL,
       failure_reason = CASE WHEN $3 IN ('failed', 'rejected') THEN $4 ELSE failure_reason END,
       confirmation_kind = $5,
       preconfirmed_at = CASE WHEN $3 = 'pre-confirmed' THEN now() ELSE preconfirmed_at END,

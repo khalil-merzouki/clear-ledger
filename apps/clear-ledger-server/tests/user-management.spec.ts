@@ -1,3 +1,19 @@
+import { investigateWithAgent } from '../src/deposit/reconciliation-agent'
+import { AiGovernanceController } from '../src/ai-governance/controller'
+import { PaidAiExecution } from '../src/ai-governance/execution'
+import {
+  admitAiExecution,
+  aiOperatorStatistics,
+  aiWorkspaceUsage,
+  monthlyBudgetNanos,
+  recoverExpiredAiExecutions,
+  settleAiExecution,
+  updateAiQuotas,
+} from '../src/ai-governance/ledger'
+import { aiGovernanceMigration } from '../src/ai-governance/migration'
+import { openAiPlan } from '../src/ai-governance/models'
+import { processReconciliationInvestigation } from '../src/deposit/reconciliation-investigations'
+import { reconciliationMigration } from '../src/deposit/reconciliation-migration'
 import { merchantOnboardingMigration } from '../src/user-management/migrations/0007-merchant-onboarding'
 import {
   openBankingMigration,
@@ -29,7 +45,11 @@ import {
   type SensitiveChange,
 } from '../src/deposit/schemas'
 import { depositById, type ReceiptRow } from '../src/deposit/store'
-import { dispatchDepositJobs, handleDepositJob } from '../src/deposit/worker'
+import {
+  dispatchDepositJobs,
+  handleDepositJob,
+  handleInvestigationJob,
+} from '../src/deposit/worker'
 import { assessProof } from '../src/deposit/proof-assessment'
 import { depositMigration } from '../src/deposit/migration'
 import { demoMigration } from '../src/demo/migration'
@@ -46,6 +66,7 @@ import { isoCBOR } from '@simplewebauthn/server/helpers'
 import type { QueryResultRow } from 'pg'
 import {
   migrateIdentity,
+  transaction,
   type IdentityDatabase,
 } from '../src/user-management/database'
 import { IdentityController } from '../src/user-management/identity.controller'
@@ -202,7 +223,9 @@ test.beforeEach(async () => {
       sql === demoMigration ||
       sql === currencyReceivingAccountMigration ||
       sql === openBankingMigration ||
-      sql === sandboxDemoMigration
+      sql === sandboxDemoMigration ||
+      sql === reconciliationMigration ||
+      sql === aiGovernanceMigration
     ) {
       await engine.exec(sql)
       return { rows: [], rowCount: 0 }
@@ -1844,7 +1867,7 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
       iban: deposit.instructions.iban,
       amount: '125',
       currency: 'EUR',
-      receivedAt: '2026-11-26T10:00:00Z',
+      receivedAt: new Date().toISOString(),
     }
     await expect(
       app.merchantApi.simulate(machine(key.secret), receipt),
@@ -1883,13 +1906,17 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
     })
     await app.reconciliation.process(late.id)
     const confirmed = await app.operations.detail(admin.request(), deposit.id)
-    expect(confirmed.receipts[0]).toMatchObject({ status: 'late' })
+    expect(
+      confirmed.receipts.find((item) => item.id === late.id),
+    ).toMatchObject({ status: 'mismatch' })
+    expect(confirmed.deposit.reconciliationStatus).toBe('review-required')
+    expect(confirmed.reconciliation?.reasons).toContain('competing-credit')
     await app.verified({
       action: 'resolve-receipt',
       depositId: deposit.id,
       version: confirmed.deposit.version,
       receiptId: late.id,
-      disposition: 'late-receipt-logged',
+      disposition: 'mismatch-dismissed',
       reason: 'Reported duplicate payment',
     })
     const short = await create('order-short')
@@ -1898,6 +1925,7 @@ test('reconciliation deduplicates receipts, proceeds during operator review, and
       externalId: 'bank-3',
       reference: short.instructions.reference,
       amount: '120',
+      receivedAt: new Date().toISOString(),
     })
     await app.reconciliation.process(discrepancy.id)
     const review = await app.operations.lease(admin.request(), short.id, {
@@ -2001,7 +2029,7 @@ test('routes converted EUR fallback receipts through the existing FX policy', as
         currency: 'EUR',
         amount: '100',
         executedRate: '1.25',
-        receivedAt: '2026-11-26T10:00:00Z',
+        receivedAt: new Date().toISOString(),
       })
       await app.reconciliation.process(receipt.id)
       return app.operations.detail(admin.request(), deposit.id)
@@ -2062,6 +2090,16 @@ test('documented fee and FX exceptions are exact and cannot combine automaticall
     received_at: new Date(),
     fingerprint: 'fixture',
     status: 'pending',
+    bank_status: 'booked',
+    bank_direction: 'credit',
+    bank_references: [created.instructions.reference],
+    bank_date: null,
+    bank_timestamp: null,
+    bank_authorized_at: null,
+    reliable_identity: true,
+    evidence_revision: 1,
+    allocated_revision: null,
+    provider_item_id: null,
   }
   expect(classifyReceipt(deposit, receipt, policy)).toBe('fee')
   expect(
@@ -2122,20 +2160,60 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
   const previous = names.map((name) => [name, process.env[name]] as const)
   process.env.PROOF_AI_PROVIDER = 'openai'
   process.env.OPENAI_API_KEY = 'test-only'
-  process.env.OPENAI_PROOF_MODEL = 'test-vision-model'
+  process.env.OPENAI_PROOF_MODEL = 'gpt-4o-mini'
   try {
+    await updateAiQuotas(db, 'registered', {
+      reconciliation: 3,
+      proof: 4,
+      concurrent: 1,
+    })
+    const plan = openAiPlan('proof')
+    if (!plan) throw new Error('Missing vision execution plan')
+    async function run(
+      type: 'application/pdf' | 'image/png',
+      fetchResponse: typeof fetch,
+    ) {
+      const admission = await transaction(db, (client) =>
+        admitAiExecution(
+          client,
+          row.merchant_id,
+          'proof',
+          randomUUID(),
+          0,
+          plan!,
+        ),
+      )
+      if (admission.kind !== 'admitted')
+        throw new Error('Proof admission failed')
+      const execution = new PaidAiExecution(db, admission.reservation)
+      try {
+        const result = await assessProof(
+          pdf,
+          type,
+          row,
+          execution,
+          fetchResponse,
+        )
+        await settleAiExecution(db, admission.reservation.id, 'complete')
+        return result
+      } catch (error) {
+        await settleAiExecution(db, admission.reservation.id, 'failed')
+        throw error
+      }
+    }
     const evaluate = (
       type: 'application/pdf' | 'image/png',
       reference: 'match' | 'mismatch',
     ) =>
-      assessProof(pdf, type, row, async (url, options) => {
+      run(type, async (url, options) => {
         expect(url).toBe('https://api.openai.com/v1/responses')
         const serialized = String(options?.body)
         expect(serialized).not.toContain(row.customer_reference)
         expect(serialized).not.toContain(row.order_reference)
         expect(JSON.parse(serialized)).toMatchObject({
-          model: 'test-vision-model',
+          model: 'gpt-4o-mini-2024-07-18',
           store: false,
+          max_output_tokens: 800,
           input: [
             {
               content: [
@@ -2149,6 +2227,11 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
           text: { format: { type: 'json_schema', strict: true } },
         })
         return Response.json({
+          usage: {
+            input_tokens: 100,
+            input_tokens_details: { cached_tokens: 10 },
+            output_tokens: 20,
+          },
           output: [
             {
               content: [
@@ -2175,18 +2258,21 @@ test('OpenAI proof assessment sends structured image and PDF requests without cu
       outcome: 'inconsistent',
     })
     await expect(
-      assessProof(
-        pdf,
-        'application/pdf',
-        row,
-        async () => new Response('', { status: 503 }),
-      ),
+      run('application/pdf', async () => new Response('', { status: 503 })),
     ).rejects.toThrow('request failed')
     await expect(
-      assessProof(pdf, 'application/pdf', row, async () =>
-        Response.json({ output: [] }),
-      ),
+      run('application/pdf', async () => Response.json({ output: [] })),
     ).rejects.toThrow('structured output')
+    const stats = await aiOperatorStatistics(db)
+    expect(stats.usage).toEqual([
+      expect.objectContaining({
+        executions: 4,
+        input_tokens: '200',
+        output_tokens: '40',
+        estimated_cost_nanos: '52500',
+        calls_without_cost: '2',
+      }),
+    ])
   } finally {
     for (const [name, value] of previous) {
       if (value === undefined) delete process.env[name]
@@ -2662,7 +2748,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   const imported = await db.query<{ id: string; status: string }>(
     'SELECT id, status FROM bank_receipts',
   )
-  expect(imported.rows).toHaveLength(3)
+  expect(imported.rows).toHaveLength(5)
   for (const receipt of imported.rows) {
     if (receipt.status === 'pending') await job('receipt', receipt.id)
   }
@@ -2712,7 +2798,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   })
   await job('bank-sync')
   expect(requests.at(-1)).toBe('saved-cursor')
-  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(5)
 
   consentLost = true
   await due()
@@ -2729,7 +2815,7 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
     publicToken: 'new-public-token',
   })
   await job('bank-sync')
-  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(6)
 
   await api.disconnect(admin.request(), accountId, {
     grant: await bankGrant(admin, accountId, 'disconnect'),
@@ -2753,7 +2839,321 @@ test('reconciles Plaid booked credits once, safely resumes a throttled batch, an
   await db.query('UPDATE bank_connection_removals SET due_at = now()')
   for (const { id } of removal.rows) await job('bank-remove', id)
   expect((await api.list(admin.request())).accounts[0].revocation).toBeNull()
-  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(3)
+  expect((await db.query('SELECT id FROM bank_receipts')).rows).toHaveLength(6)
+})
+
+test('holds competing credits across pages, investigates a version once, and flags and reverses a removed allocation', async () => {
+  const { admin, app, accountId, create } = await setupBanking()
+  const competing = await create('competing-credit')
+  const funded = await create('removed-credit')
+  const missing = await create('missing-credit')
+  const merchant = app.session.merchant_id
+  await db.query(
+    "UPDATE deposits SET created_at = now() - interval '8 days' WHERE id = $1",
+    [missing.id],
+  )
+  let remove = false
+  const plaid = sandboxProvider((path, payload) => {
+    switch (path) {
+      case '/link/token/create':
+        return Response.json({ link_token: 'sandbox-link' })
+      case '/item/public_token/exchange':
+        return Response.json({
+          item_id: 'sandbox-item',
+          access_token: 'sandbox-access',
+        })
+      case '/auth/get':
+        return authAccounts()
+      case '/transactions/sync': {
+        if (!payload.cursor)
+          return ledgerPage(
+            [sandboxCredit(competing.instructions.reference, 'first')],
+            'one',
+            true,
+          )
+        if (payload.cursor === 'one')
+          return ledgerPage(
+            [
+              sandboxCredit(competing.instructions.reference, 'second'),
+              sandboxCredit(funded.instructions.reference, 'funded'),
+              sandboxCredit('', 'blank-reference'),
+            ],
+            'two',
+          )
+        return Response.json({
+          added: [],
+          modified: [],
+          removed: remove
+            ? [{ account_id: 'p-account', transaction_id: 'funded' }]
+            : [],
+          next_cursor: 'two',
+          has_more: false,
+          transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE',
+        })
+      }
+      default:
+        throw new Error('Unexpected Plaid request ' + path)
+    }
+  })
+  const api = new OpenBankingController(new BankConnections(db, plaid), service)
+  const attempt = await api.begin(admin.request(), accountId, {
+    action: 'connect',
+    grant: await bankGrant(admin, accountId, 'connect'),
+  })
+  await api.complete(admin.request(), accountId, {
+    attemptId: attempt.attemptId,
+    publicToken: 'public-token',
+  })
+  const bank = new BankSync(db, plaid)
+  async function sync() {
+    await db.query(
+      'UPDATE bank_connections SET next_sync_at = now() WHERE account_id = $1',
+      [accountId],
+    )
+    await bank.sync(accountId)
+  }
+  await sync()
+  expect(await depositById(db, merchant, competing.id)).toMatchObject({
+    state: 'created',
+    reconciliation_status: 'review-required',
+  })
+  expect(await depositById(db, merchant, funded.id)).toMatchObject({
+    state: 'confirmed',
+    reconciliation_status: 'reconciled',
+  })
+  const overview = await app.operations.reconciliationOverview(
+    admin.request(),
+    {},
+  )
+  const ambiguity = overview.cases.find(
+    (entry) => entry.depositId === competing.id,
+  )
+  if (!ambiguity) throw new Error('Missing competing credit case')
+  expect(ambiguity.reasons).toEqual(['ambiguous-match'])
+  const filtered = await app.operations.reconciliationOverview(
+    admin.request(),
+    {
+      search: 'ambiguous match',
+      depositSearch: missing.instructions.reference,
+      transactionSearch: competing.instructions.reference,
+      transactionPage: '2',
+    },
+  )
+  expect(filtered.cases.map((entry) => entry.id)).toEqual([ambiguity.id])
+  expect(filtered.deposits).toEqual([
+    expect.objectContaining({ id: missing.id }),
+  ])
+  expect(filtered.transactions).toEqual([])
+  expect(filtered.stats.openExceptions).toBe(overview.cases.length)
+
+  expect(
+    overview.cases.find((entry) => entry.depositId === missing.id)?.reasons,
+  ).toEqual(['funds-missing'])
+  expect(overview.transactions).toContainEqual(
+    expect.objectContaining({ reference: '', bankStatus: 'booked' }),
+  )
+  const firstVersion = await app.operations.reconciliationDetails(
+    admin.request(),
+    ambiguity.id,
+  )
+  expect(firstVersion.investigations).toHaveLength(1)
+  const jobs: { name: string; data: { id: string } }[] = []
+  await handleInvestigationJob({ name: 'dispatch', data: {} }, db, {
+    async addBulk(entries: typeof jobs) {
+      jobs.push(...entries)
+      return []
+    },
+  })
+  expect(jobs).toContainEqual(
+    expect.objectContaining({
+      name: 'investigate',
+      data: { id: firstVersion.investigations[0].id },
+    }),
+  )
+
+  await sync()
+  expect(
+    (await app.operations.reconciliationDetails(admin.request(), ambiguity.id))
+      .investigations,
+  ).toHaveLength(1)
+
+  const keys = ['OPENAI_RECONCILIATION_MODEL', 'OPENAI_API_KEY'] as const
+  const previous = keys.map((name) => [name, process.env[name]] as const)
+  process.env.OPENAI_RECONCILIATION_MODEL = 'gpt-4o-mini'
+  process.env.OPENAI_API_KEY = 'test-key'
+  try {
+    let calls = 0
+    const id = String(firstVersion.investigations[0].id)
+    const disabled = { reconciliation: 0, proof: 1, concurrent: 1 }
+    const enabled = { ...disabled, reconciliation: 3 }
+    await updateAiQuotas(db, 'registered', disabled)
+    const unexpectedExecution = async () => {
+      calls++
+      throw new Error('A blocked investigation started')
+    }
+    await processReconciliationInvestigation(db, id, unexpectedExecution)
+    expect(calls).toBe(0)
+    expect(
+      (
+        await app.operations.reconciliationDetails(
+          admin.request(),
+          ambiguity.id,
+        )
+      ).investigations[0],
+    ).toMatchObject({
+      status: 'queued',
+      aiBlockReason: 'quota',
+      usedAgent: false,
+    })
+    await updateAiQuotas(db, 'registered', enabled)
+    await processReconciliationInvestigation(
+      db,
+      id,
+      (database, tenant, evidence, version, audit, execution) =>
+        investigateWithAgent(
+          database,
+          tenant,
+          evidence,
+          version,
+          audit,
+          execution,
+          async (_url, init) => {
+            const input = JSON.parse(String(init?.body)) as {
+              store: boolean
+              input: unknown[]
+            }
+            expect(input.store).toBe(false)
+            calls++
+            if (calls === 1)
+              return Response.json({
+                output: [
+                  {
+                    type: 'function_call',
+                    name: 'get_deposit',
+                    call_id: 'deposit-facts',
+                    arguments: '{}',
+                  },
+                ],
+              })
+            expect(input.input).toContainEqual(
+              expect.objectContaining({
+                type: 'function_call_output',
+                call_id: 'deposit-facts',
+              }),
+            )
+            return Response.json({
+              output: [
+                {
+                  type: 'message',
+                  content: [
+                    {
+                      type: 'output_text',
+                      text: JSON.stringify({
+                        assessment: 'contradictory-evidence',
+                        summary: 'Two booked credits match the deposit.',
+                        recommendation: 'review-duplicate',
+                        evidence: [{ record: competing.id, version }],
+                      }),
+                    },
+                  ],
+                },
+              ],
+            })
+          },
+        ),
+    )
+    expect(calls).toBe(2)
+    const details = await app.operations.reconciliationDetails(
+      admin.request(),
+      ambiguity.id,
+    )
+    expect(details.investigations[0]).toMatchObject({
+      status: 'complete',
+      usedAgent: true,
+      trace: [expect.objectContaining({ tool: 'get_deposit' })],
+      result: { recommendation: 'review-duplicate' },
+    })
+    const manual = await app.operations.investigate(
+      admin.request(),
+      ambiguity.id,
+    )
+    await expect(
+      app.operations.investigate(admin.request(), ambiguity.id),
+    ).rejects.toThrow('already pending')
+    await updateAiQuotas(db, 'registered', disabled)
+    await processReconciliationInvestigation(db, manual.id, unexpectedExecution)
+    expect(calls).toBe(2)
+    expect(
+      (
+        await app.operations.reconciliationDetails(
+          admin.request(),
+          ambiguity.id,
+        )
+      ).investigations[0],
+    ).toMatchObject({ id: manual.id, status: 'failed', aiBlockReason: 'quota' })
+    await updateAiQuotas(db, 'registered', enabled)
+    await expect(
+      app.operations.investigate(admin.request(), ambiguity.id),
+    ).resolves.toMatchObject({ queued: true })
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+
+  const competingDeposit = await app.operations.detail(
+    admin.request(),
+    competing.id,
+  )
+  const candidate = competingDeposit.receipts[0]
+  expect(
+    await app.verified({
+      action: 'reconcile-transaction',
+      depositId: competing.id,
+      version: competingDeposit.deposit.version,
+      receiptId: candidate.id,
+      evidenceRevision: candidate.evidenceRevision,
+      reason: 'Reviewed the original transfer details',
+    }),
+  ).toMatchObject({ state: 'created', reconciliationStatus: 'review-required' })
+
+  remove = true
+  await sync()
+  const disputed = await app.operations.detail(admin.request(), funded.id)
+  const receipt = disputed.receipts.find(
+    (entry) => entry.allocatedDepositId === funded.id,
+  )
+  if (!receipt) throw new Error('Missing reserved allocation')
+  expect(disputed.deposit).toMatchObject({
+    state: 'confirmed',
+    reconciliationStatus: 'review-required',
+  })
+  expect(disputed.reconciliation?.reasons).toEqual(['transaction-removed'])
+  expect(receipt.bankStatus).toBe('removed')
+  expect(
+    await app.verified({
+      action: 'reverse-reconciliation',
+      depositId: funded.id,
+      version: disputed.deposit.version,
+      receiptId: receipt.id,
+      evidenceRevision: receipt.evidenceRevision,
+      reason: 'The booked credit was removed',
+    }),
+  ).toMatchObject({ state: 'confirmed' })
+  await sync()
+  expect(
+    (await app.operations.detail(admin.request(), funded.id)).receipts.find(
+      (entry) => entry.id === receipt.id,
+    ),
+  ).toMatchObject({
+    allocatedDepositId: null,
+    bankStatus: 'removed',
+  })
+  expect(
+    (await app.operations.reconciliationOverview(admin.request(), {})).stats
+      .activity,
+  ).toContainEqual({ action: 'reconciliation-reversed', count: 1 })
 })
 
 test('rejects mismatched consent, enforces tenant and role boundaries, and discards results from a disconnected run', async () => {
@@ -2865,4 +3265,234 @@ test('rejects mismatched consent, enforces tenant and role boundaries, and disca
   expect(
     (await depositById(db, app.session.merchant_id, deposit.id)).state,
   ).toBe('created')
+})
+
+test('AI admissions honor the shared UTC budget, per-workspace quota and concurrency', async () => {
+  const previous = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    OPENAI_PROOF_MODEL: process.env.OPENAI_PROOF_MODEL,
+    OPENAI_RECONCILIATION_MODEL: process.env.OPENAI_RECONCILIATION_MODEL,
+    AI_SUPPORT_EMAIL: process.env.AI_SUPPORT_EMAIL,
+  }
+  process.env.OPENAI_API_KEY = 'test'
+  process.env.OPENAI_PROOF_MODEL = 'gpt-4o-mini'
+  process.env.OPENAI_RECONCILIATION_MODEL = 'gpt-4o-mini'
+  process.env.AI_SUPPORT_EMAIL = 'help@example.test'
+  try {
+    const owner = await activateOwner()
+    const auth = await service.session(owner.token())
+    const {
+      rows: [other],
+    } = await db.query<{ id: string }>(
+      "INSERT INTO merchants (slug, name) VALUES ('second-ai-workspace', 'Second') RETURNING id",
+    )
+    const proof = openAiPlan('proof')
+    const recon = openAiPlan('reconciliation')
+    if (!proof || !recon) throw new Error('Missing execution plans')
+    const admit = (
+      workspace: string,
+      feature: 'proof' | 'reconciliation',
+      id: string,
+    ) =>
+      transaction(db, (client) =>
+        admitAiExecution(
+          client,
+          workspace,
+          feature,
+          id,
+          0,
+          feature === 'proof' ? proof : recon,
+        ),
+      )
+
+    const workId = randomUUID()
+    const first = await admit(auth.merchant_id, 'proof', workId)
+    if (first.kind !== 'admitted')
+      throw new Error('Missing initial reservation')
+    expect(await admit(auth.merchant_id, 'proof', workId)).toEqual({
+      kind: 'duplicate',
+    })
+    expect(
+      await admit(auth.merchant_id, 'reconciliation', randomUUID()),
+    ).toMatchObject({ kind: 'busy' })
+
+    const execution = new PaidAiExecution(db, first.reservation)
+    await expect(
+      execution.call({}, async () => {
+        throw new Error('Provider response lost')
+      }),
+    ).rejects.toThrow('response lost')
+    await expect(
+      execution.call({}, async () => Response.json({})),
+    ).rejects.toThrow('model call limit')
+    await settleAiExecution(db, first.reservation.id, 'failed')
+    expect(await admit(auth.merchant_id, 'proof', randomUUID())).toMatchObject({
+      kind: 'quota',
+    })
+    expect(await aiOperatorStatistics(db)).toMatchObject({
+      usage: [
+        expect.objectContaining({
+          accounted_nanos: proof.perCallBound.toString(),
+          reserved_nanos: '0',
+          calls_without_cost: '1',
+        }),
+      ],
+    })
+
+    await db.query(
+      'UPDATE ai_executions SET accounted_nanos = $1 WHERE id = $2',
+      [
+        (
+          monthlyBudgetNanos -
+          recon.perCallBound * BigInt(recon.limits.modelCalls)
+        ).toString(),
+        first.reservation.id,
+      ],
+    )
+    const otherRun = await admit(other.id, 'proof', randomUUID())
+    if (otherRun.kind !== 'admitted')
+      throw new Error('Missing cross-workspace reservation')
+    expect(
+      await admit(auth.merchant_id, 'reconciliation', randomUUID()),
+    ).toMatchObject({ kind: 'budget' })
+    const controller = new AiGovernanceController(db, service)
+    await expect(controller.status(owner.request())).resolves.toMatchObject({
+      warning: true,
+      exhausted: false,
+      supportEmail: 'help@example.test',
+      percentages: { proof: 100 },
+    })
+    expect(await aiWorkspaceUsage(db, other.id, false, false)).toEqual({
+      warning: true,
+      exhausted: false,
+    })
+    await expect(controller.status({ headers: {} })).rejects.toThrow()
+
+    await db.query(
+      "UPDATE ai_executions SET deadline_at = clock_timestamp() - interval '1 minute' WHERE id = $1",
+      [otherRun.reservation.id],
+    )
+    await recoverExpiredAiExecutions(db)
+    expect(
+      await admit(auth.merchant_id, 'reconciliation', randomUUID()),
+    ).toMatchObject({ kind: 'admitted' })
+
+    await db.query(
+      "UPDATE ai_executions SET budget_month = date '2000-01-01', quota_day = date '2000-01-01', settled_at = now(), accounted_nanos = 0",
+    )
+    expect(
+      await aiWorkspaceUsage(db, auth.merchant_id, true, false),
+    ).toMatchObject({
+      warning: false,
+      percentages: { global: 0, reconciliation: 0, proof: 0 },
+    })
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+test('paused paid proof assessment preserves manual review and can be retried explicitly', async () => {
+  const admin = await activateOwner()
+  const app = await depositFixture(admin)
+  const key = await app.verified({
+    action: 'create-key',
+    label: 'Paid proof fixture',
+    scopes: ['deposit:create', 'proof:upload'],
+  })
+  if (!('secret' in key)) throw new Error('Missing API key')
+  const created = await app.merchantApi.create(
+    machine(key.secret),
+    depositRequest,
+    httpStatus(),
+  )
+  const proof = await app.merchantApi.upload(
+    machine(key.secret, 'paid-proof', pdf),
+    created.id,
+  )
+  await app.proofs.process(proof.id, async () => true)
+
+  const keys = [
+    'PROOF_AI_PROVIDER',
+    'OPENAI_API_KEY',
+    'OPENAI_PROOF_MODEL',
+  ] as const
+  const previous = keys.map((name) => [name, process.env[name]] as const)
+  process.env.PROOF_AI_PROVIDER = 'openai'
+  process.env.OPENAI_API_KEY = 'test'
+  process.env.OPENAI_PROOF_MODEL = 'gpt-4o-mini'
+  let paidCalls = 0
+  const assess: typeof assessProof = (bytes, type, deposit, execution) =>
+    assessProof(bytes, type, deposit, execution, async () => {
+      paidCalls++
+      return Response.json({
+        usage: { input_tokens: 110, output_tokens: 25 },
+        output: [
+          {
+            content: [
+              {
+                type: 'output_text',
+                text: JSON.stringify({
+                  amount: 'match',
+                  currency: 'match',
+                  account: 'match',
+                  reference: 'match',
+                  date: 'absent',
+                  reason: 'Reviewed the payment proof.',
+                }),
+              },
+            ],
+          },
+        ],
+      })
+    })
+  try {
+    await updateAiQuotas(db, 'registered', {
+      reconciliation: 3,
+      proof: 0,
+      concurrent: 1,
+    })
+    await app.proofs.process(proof.id, async () => true, assess)
+    expect(paidCalls).toBe(0)
+    const detail = await app.operations.detail(admin.request(), created.id)
+    expect(detail.proofs[0]).toMatchObject({
+      status: 'assessment-error',
+      aiBlockReason: 'quota',
+    })
+    await expect(
+      app.operations.download(admin.request(), created.id, proof.id),
+    ).resolves.toBeTruthy()
+
+    await updateAiQuotas(db, 'registered', {
+      reconciliation: 3,
+      proof: 1,
+      concurrent: 1,
+    })
+    await app.proofs.retry(app.session, created.id, proof.id)
+    await app.proofs.process(proof.id, async () => true, assess)
+    await app.proofs.process(proof.id, async () => true, assess)
+    expect(paidCalls).toBe(1)
+    expect(
+      (await app.operations.detail(admin.request(), created.id)).proofs[0],
+    ).toMatchObject({
+      status: 'assessed',
+      outcome: 'credible',
+      aiBlockReason: null,
+    })
+    expect((await aiOperatorStatistics(db)).usage).toEqual([
+      expect.objectContaining({
+        feature: 'proof',
+        executions: 1,
+        input_tokens: '110',
+        output_tokens: '25',
+      }),
+    ])
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
 })

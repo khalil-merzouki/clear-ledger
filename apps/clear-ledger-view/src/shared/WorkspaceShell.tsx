@@ -11,6 +11,7 @@ import {
   Users,
 } from 'lucide-react'
 import { useState } from 'react'
+import { AiBudgetWarning } from '../modules/ai-governance/AiUsage'
 import { message, type Session } from '../modules/user-management/api'
 import {
   onboardingInviteKey,
@@ -215,6 +216,7 @@ export function WorkspaceShell({
           </div>
         </header>
         <main className="content">
+          <AiBudgetWarning />
           {offerInvite && pathname === '/deposits' && (
             <section className="onboarding-invite" aria-label="Workspace setup">
               <strong>Your merchant workspace is ready</strong>

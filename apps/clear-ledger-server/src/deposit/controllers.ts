@@ -35,9 +35,11 @@ import {
   createDeposit,
   depositSensitive,
   idempotencyKey,
+  isReconciliationChange,
   leaseRequest,
   listDeposits,
   receiptInput,
+  reconciliationFilter,
   reviewDecision,
 } from './schemas'
 
@@ -333,6 +335,41 @@ export class DepositOperationsController {
     )
   }
 
+  @Get('reconciliation')
+  @Header('Cache-Control', 'no-store')
+  async reconciliationOverview(
+    @Req() request: IdentityRequest,
+    @Query() query: unknown,
+  ) {
+    return this.reconciliation.overview(
+      await this.session(request),
+      input(reconciliationFilter, query),
+    )
+  }
+
+  @Get('reconciliation/:id')
+  @Header('Cache-Control', 'no-store')
+  async reconciliationDetails(
+    @Req() request: IdentityRequest,
+    @Param('id') id: string,
+    @Query() query: unknown = {},
+  ) {
+    return this.reconciliation.exception(
+      await this.session(request),
+      input(idSchema, id),
+      input(pageSchema, query).page,
+    )
+  }
+
+  @Post('reconciliation/:id/investigations')
+  @HttpCode(202)
+  async investigate(@Req() request: IdentityRequest, @Param('id') id: string) {
+    return this.reconciliation.investigate(
+      await this.session(request, true),
+      input(idSchema, id),
+    )
+  }
+
   @Get('receipts')
   @Header('Cache-Control', 'no-store')
   async receipts(@Req() request: IdentityRequest, @Query() query: unknown) {
@@ -372,6 +409,8 @@ export class DepositOperationsController {
     const { change, grant, lease } = input(grantBody, body)
     if (change.action === 'dismiss-unmatched')
       return this.reconciliation.dismiss(actor, change, grant)
+    if (isReconciliationChange(change))
+      return this.reconciliation.applyOperatorChange(actor, change, grant)
     return 'depositId' in change
       ? this.deposits.sensitive(actor, change, grant, lease ?? '')
       : this.keys.change(actor, change, grant)

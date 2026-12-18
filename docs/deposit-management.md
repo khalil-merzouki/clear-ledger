@@ -46,9 +46,10 @@ Use the Ledger filters or search by transfer, order, deposit, or customer refere
 
 The backoffice uses cookie-authenticated endpoints under `/api/operations`, including `/deposits`, `/deposits/:id`, `/deposits/:id/lease`, `/deposits/:id/decisions`, `/receipts`, `/deposit-events`, `/deposit-policy`, and `/deposit-changes`. SSE carries tenant-scoped update notifications. The UI fetches the current data after a notification or reconnect. Stream heartbeats and lease renewals preserve the inactivity timeout. Deposit listings include the latest event time and actor; the operator view labels API, proof-assessment, and other system actors separately from merchant users.
 
-- A pre-confirmation means provisional acceptance. A confirmed deposit has a matched bank receipt or a recorded supervisor exception.
-- Use **Reconciliation** in local simulation to import a receipt as a supervisor or admin. The worker deduplicates by the trusted source's receipt ID and looks for the original reference and IBAN. Supported automatic outcomes are exact match, explicitly configured documented fee, and explicitly configured execution-rate conversion rounded to the nearest minor unit. The fee and FX paths do not combine automatically. A single receipt can be allocated to one deposit, and a deposit has at most one allocated receipt.
-- Supervisors resolve ordinary shortfalls and overpayments with fresh verification. The overpayment form records the merchant's disposition. Refund handling takes place outside ClearLedger. Late receipts against closed deposits and unmatched receipts remain in reconciliation review.
+- A pre-confirmation means provisional acceptance. A deposit can be confirmed by a verified bank match or a recorded supervisor decision. The Bank reconciliation status separately shows whether its allocation is current or needs review.
+- Use **Reconciliation** to review exceptions, search unreconciled deposits and imported credits, or import a simulated receipt as a supervisor or admin. Code evaluates booked credits after a complete sync batch. Automatic matching supports exact amounts, documented fees within merchant policy, and documented FX using configured currency pairs. Fee and FX adjustments cannot combine automatically.
+- A supervisor or admin can use **Select deposit** and **Select transaction** to manually reconcile a pair, or **Reverse reconciliation** beside the allocation in deposit details. Both actions require fresh verification and a reason. Manual reconciliation leaves approval to an explicit approval decision. Record late-payment disposition on the original failed or rejected deposit. Refunds take place outside ClearLedger.
+- The workspace shows current status counts, open exceptions by primary reason, unmatched transactions, and dated activity counts. Bank removals and reversals flag the allocation for review while preserving the original approval and allocation history.
 - Recovery begins after three weekdays from pre-confirmation at the same local time in the merchant's timezone. Northstar uses `Europe/Madrid`, and the default is UTC. Recovery supports contact notes, late reconciliation, and failure with a recorded reason. Historical deposit metadata remains in PostgreSQL.
 
 ## Plaid Sandbox
@@ -61,7 +62,7 @@ The [Open Banking requirements](https://app.notion.com/p/4302db5d727481799b67db3
 4. Create a [custom Sandbox user](https://plaid.com/docs/sandbox/user-custom/) with one depository checking account. Set its currency to EUR and set `numbers.international_iban` and `numbers.international_bic` to the synthetic values from step 3. Add a transaction with the same EUR amount as the deposit as a **negative** number, the generated reference in its description, and today's date for both `date_transacted` and `date_posted`. This seeds a booked credit for the initial sync. An equivalent posted credit can also be added to an existing test Item with [Plaid's Sandbox transaction endpoint](https://plaid.com/docs/api/sandbox/#sandboxtransactionscreate).
 5. In **Merchant Settings**, choose **Connect bank account** and verify your identity. Use the custom Sandbox user in a Spain institution that supports Auth and Transactions. Check **Reconciliation** for the receipt and verify the deposit is **Confirmed**. Then choose **Disconnect bank account** and verify the receipt is still present.
 
-The worker checks for new data on connection and roughly every six hours while there are open deposits. In **Reconciliation**, the connection row shows the last completed sync. Open **Sync details** to see the next scheduled check or retry in your browser’s local time. Plaid controls when it fetches fresh bank data. Throttled or incomplete syncs retry from a safe cursor, and an expired or revoked connection requires reauthorization. A retired receiving account can continue syncing its original deposits until they close or the merchant disconnects it.
+The worker checks for new data on connection and roughly every six hours while the account remains connected. In **Reconciliation**, the connection row shows the last completed sync. Open **Sync details** to see the next scheduled check or retry in your browser’s local time. Plaid controls when it fetches fresh bank data. Throttled or incomplete syncs retry from a safe cursor, and an expired or revoked connection requires reauthorization. A retired receiving account continues syncing its original deposits while connected, including allocations subject to later bank corrections.
 
 ## Running proof processing
 
@@ -71,3 +72,28 @@ Set `PROOF_AI_PROVIDER=openai`, `OPENAI_API_KEY`, and `OPENAI_PROOF_MODEL` in th
 [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs) · [Structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 
 The included Compose environment is for localhost. For deployment, terminate HTTPS at Nginx using the deployment certificate and configure `APP_ORIGIN` with the public HTTPS origin. Use production secrets, a private encrypted object store, and deployment-specific access controls. Set `NODE_ENV=production` and leave `DEPOSIT_SIMULATION` disabled on any public deployment.
+
+## Reconciliation investigations
+
+Every actionable exception starts with a deterministic evidence review. When more investigation could help, the worker can use a model with structured output and read-only tools for merchant-scoped deposit facts, bank transactions, policy, and history. Set `OPENAI_RECONCILIATION_MODEL` and `OPENAI_API_KEY` in the worker environment to enable the full agent. The same Compose command passes these settings to the worker.
+
+Deposit and reconciliation details show the outcome, suggested action, and evidence references. Supervisors and admins can inspect tool history and request another run. Automatic full-agent runs are limited to three per exception in a rolling 24-hour period, with one additional operator-requested run. The shared merchant cap is 50. Each run has up to eight tool calls and 60 seconds. Operators can review and act on exceptions whenever the agent is unavailable.
+
+## Paid AI governance
+
+The [US$20 budget](adr/0013-reserve-paid-ai-cost-in-postgresql.md) resets on the first of every UTC month. Automatic investigations wait for capacity and reconsider the latest evidence. An operator can explicitly retry a blocked manual investigation. A proof awaiting paid assessment remains available for manual review. Reconciliation allows nine model calls, eight tool calls, 3,000 generated tokens per call, and 60 seconds per run. Proof assessment allows one model call, 800 generated tokens, and 60 seconds.
+
+A guest workspace starts with one paid reconciliation investigation per session. A registered workspace starts with three paid reconciliation investigations and one paid proof assessment per UTC day. Paid proof assessment is unavailable to guests by default. Each workspace starts with one concurrent paid execution. A platform administrator can change the quotas and inspect platform-wide usage through the operator command.
+
+Merchant Settings shows merchant administrators the global budget and their own workspace usage as percentages. When 20% or less of the global budget remains, an in-app alert advises all workspace roles that automatic AI investigations may pause and asks them to notify their merchant administrator. When a budget or usage allowance blocks paid AI, the affected screen shows the paused status and a contact link using `AI_SUPPORT_EMAIL`. Automatic email notifications are deferred.
+
+Set `AI_SUPPORT_EMAIL` in the Compose `.env` and recreate the server to display the contact link. The worker accepts `gpt-5.4-mini`, `gpt-4o-mini`, and `gpt-4.1-mini` or their pinned snapshots for the existing OpenAI model settings. It reserves at the model's full input context limit and standard token rates, using the same bound for images and PDFs. Per-call cost is estimated from reported usage, including cached tokens when reported. Calls with unknown usage retain their conservative cost in the budget. Update the rate table when changing provider rates or adding models. [OpenAI pricing](https://developers.openai.com/api/docs/pricing?latest-pricing-expanded=true)
+
+Platform administrators with deployment access can inspect or update governance from the server container. The quota fields are reconciliation investigations, proof assessments, and concurrent executions in that order. The statistics report separates reserved, accounted, and token-estimated costs in USD nanodollars.
+
+```sh
+docker-compose exec server pnpm ai:governance stats
+docker-compose exec server pnpm ai:governance stats 2026-12
+docker-compose exec server pnpm ai:governance set-quota guest 1 0 1
+docker-compose exec server pnpm ai:governance set-quota registered 3 1 1
+```

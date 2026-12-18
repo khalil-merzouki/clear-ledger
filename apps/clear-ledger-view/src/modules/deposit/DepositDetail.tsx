@@ -1,5 +1,10 @@
+import {
+  reconciliationLabel,
+  ReconciliationFindings,
+} from './ReconciliationFindings'
 import { Check, ChevronLeft, ChevronRight, Copy, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { AiSupportLink } from '../ai-governance/AiUsage'
 import {
   api,
   message,
@@ -45,6 +50,15 @@ const dispositions = {
 type Disposition = keyof typeof dispositions
 type Action = (
   | { action: Ordinary | 'manual-confirm'; title: string }
+  | {
+      action:
+        | 'reconcile-transaction'
+        | 'reverse-reconciliation'
+        | 'record-late-payment'
+      receiptId: string
+      evidenceRevision: number
+      title: string
+    }
   | {
       action: 'resolve-receipt'
       receiptId: string
@@ -252,6 +266,31 @@ export function DepositDetail({
       depositId: id,
       version: action.version,
       reason: reason.data,
+    }
+    if ('evidenceRevision' in action) {
+      const fields = {
+        ...base,
+        receiptId: action.receiptId,
+        evidenceRevision: action.evidenceRevision,
+      }
+      const sensitive: DepositSensitive =
+        action.action === 'record-late-payment'
+          ? {
+              ...fields,
+              action: action.action,
+              disposition: 'other-external-resolution',
+            }
+          : { ...fields, action: action.action }
+      setVerify({
+        title: action.title,
+        operation: { kind: 'deposit-sensitive', change: sensitive },
+        execute: async (grant) => {
+          await post('operations/deposit-changes', { change: sensitive, grant })
+          invalidate()
+          setAction(null)
+        },
+      })
+      return
     }
     if (
       action.action === 'manual-confirm' ||
@@ -510,6 +549,12 @@ export function DepositDetail({
                 {deposit.state === 'pre-confirmed' && (
                   <p>Provisionally accepted · awaiting bank receipt</p>
                 )}
+                {deposit.reconciliationStatus && (
+                  <p>
+                    Bank reconciliation ·{' '}
+                    {reconciliationLabel(deposit.reconciliationStatus)}
+                  </p>
+                )}
                 {deposit.confirmationKind && (
                   <p>Confirmation · {deposit.confirmationKind}</p>
                 )}
@@ -562,8 +607,13 @@ export function DepositDetail({
                 {!view.proofs.length && <p>No proof submitted.</p>}
                 {view.proofs.map((proof) => (
                   <div key={proof.id} className="assessment">
-                    <strong>{proof.outcome ?? proof.status}</strong>
+                    <strong>
+                      {proof.aiBlockReason
+                        ? 'AI proof assessment paused'
+                        : (proof.outcome ?? proof.status)}
+                    </strong>
                     <p>{proof.assessment}</p>
+                    {proof.aiBlockReason && <AiSupportLink />}
                     <small>
                       {formatDate(proof.createdAt)}{' '}
                       {formatTime(proof.createdAt)}
@@ -602,6 +652,13 @@ export function DepositDetail({
                   </div>
                 ))}
               </section>
+              {view.reconciliation && (
+                <ReconciliationFindings
+                  key={view.reconciliation.id}
+                  id={view.reconciliation.id}
+                  initial={view.reconciliation}
+                />
+              )}
               <section className="detail-section">
                 <h3>Bank receipts</h3>
                 {!view.receipts.length && <p>No incoming receipt matched.</p>}
@@ -616,14 +673,58 @@ export function DepositDetail({
                           : receipt.status === 'mismatch'
                             ? ['mismatch-dismissed']
                             : []
+                  const revision = receipt.evidenceRevision
+                  const allocated = receipt.allocatedDepositId === deposit.id
+                  const closed =
+                    deposit.state === 'failed' || deposit.state === 'rejected'
+                  const operation = allocated
+                    ? ({
+                        action: 'reverse-reconciliation',
+                        title: 'Reverse reconciliation',
+                      } as const)
+                    : receipt.bankStatus === 'booked' &&
+                        receipt.status !== 'resolved' &&
+                        !receipt.allocatedDepositId
+                      ? closed && receipt.status === 'late'
+                        ? ({
+                            action: 'record-late-payment',
+                            title: 'Record late-payment disposition',
+                          } as const)
+                        : !closed &&
+                            receipt.reliableIdentity &&
+                            !receipt.reviewReason
+                          ? ({
+                              action: 'reconcile-transaction',
+                              title: 'Reconcile with this transaction',
+                            } as const)
+                          : null
+                      : null
                   return (
                     <div className="assessment" key={receipt.id}>
                       <strong>{receipt.externalId}</strong>
                       <p>
                         {formatMoney(receipt.amount, receipt.currency)} ·{' '}
-                        {receipt.status}
+                        {receipt.bankStatus && receipt.bankStatus !== 'booked'
+                          ? receipt.bankStatus
+                          : receipt.status}
                       </p>
                       {receipt.reviewReason && <p>{receipt.reviewReason}</p>}
+                      {elevated && !isDemo && revision && operation && (
+                        <button
+                          className="button"
+                          type="button"
+                          onClick={() =>
+                            setAction({
+                              ...operation,
+                              version: deposit.version,
+                              receiptId: receipt.id,
+                              evidenceRevision: revision,
+                            })
+                          }
+                        >
+                          {operation.title}
+                        </button>
+                      )}
                       {elevated &&
                         options.map((disposition) => (
                           <button

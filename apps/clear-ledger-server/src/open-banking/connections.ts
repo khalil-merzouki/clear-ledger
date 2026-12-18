@@ -351,7 +351,7 @@ export class BankConnections {
             history_from = CASE WHEN $8 THEN history_from ELSE (
               SELECT coalesce((min(d.created_at) AT TIME ZONE 'UTC')::date, (now() AT TIME ZONE 'UTC')::date)
               FROM deposits d WHERE d.merchant_id = c.merchant_id AND d.receiving_account_id = c.account_id
-                AND d.state IN ('created', 'pre-confirmed', 'to-claim')
+                AND d.state NOT IN ('failed', 'rejected')
             ) END,
             failures = 0, initial_sync = true, fresh_link_required = false,
             sandbox_sync_until = NULL, ${clearAttempt}

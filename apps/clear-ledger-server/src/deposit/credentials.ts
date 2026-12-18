@@ -1,3 +1,4 @@
+import { lockReconciliation } from './reconciliation-engine'
 import {
   ForbiddenException,
   Inject,
@@ -99,12 +100,17 @@ export class MerchantCredentials {
       )
       let result: { secret?: string; id?: string } = {}
       if (change.action === 'set-policy') {
+        await lockReconciliation(db, actor.merchant_id)
         await db.query(
           `
           INSERT INTO merchant_deposit_policies (merchant_id, policy) VALUES ($1, $2)
           ON CONFLICT (merchant_id) DO UPDATE SET policy = EXCLUDED.policy
         `,
           [actor.merchant_id, JSON.stringify(change.policy)],
+        )
+        await db.query(
+          "UPDATE deposits SET reconciliation_checked_at = NULL WHERE merchant_id = $1 AND state NOT IN ('failed', 'rejected')",
+          [actor.merchant_id],
         )
       } else {
         let settings: { label: string; scopes: Scope[] }
