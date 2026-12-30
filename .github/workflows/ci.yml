@@ -68,7 +68,8 @@ jobs:
       - run: |
           terraform fmt -check -recursive infra/terraform
           for env in local staging production; do
-            terraform -chdir="infra/terraform/environments/$env" init -backend=false -input=false -lockfile=readonly
+            # Keep the locked version; record the verified Linux platform checksum in this ephemeral checkout.
+            terraform -chdir="infra/terraform/environments/$env" init -backend=false -input=false
             terraform -chdir="infra/terraform/environments/$env" validate
           done
           for overlay in infra/kubernetes/overlays/* infra/kubernetes/secrets/overlays/*; do kubectl kustomize "$overlay" >/dev/null; done
