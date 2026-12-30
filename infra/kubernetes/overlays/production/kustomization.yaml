@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ingress.yaml
+  - autoscaling.yaml
+replicas:
+  - name: server
+    count: 2
+  - name: view
+    count: 2
+  - name: demo
+    count: 2
+patches:
+  - path: rds-ca.yaml
+    target:
+      kind: Deployment
+      name: server|worker

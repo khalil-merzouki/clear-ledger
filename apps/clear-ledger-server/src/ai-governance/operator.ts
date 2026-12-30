@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import {
-  migrateIdentity,
+  initializeIdentitySchema,
   openIdentityDatabase,
 } from '../user-management/database'
 import {
@@ -35,7 +35,7 @@ async function main() {
     )
   const pool = openIdentityDatabase()
   try {
-    await migrateIdentity(pool)
+    await initializeIdentitySchema(pool)
     await recoverExpiredAiExecutions(pool)
     const command = args.data
     const result =

@@ -15,7 +15,7 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server'
 import {
-  migrateIdentity,
+  initializeIdentitySchema,
   openIdentityDatabase,
   transaction,
   type IdentityClient,
@@ -73,7 +73,7 @@ export class IdentityService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    return migrateIdentity(this.pool)
+    return initializeIdentitySchema(this.pool)
   }
 
   onModuleDestroy() {

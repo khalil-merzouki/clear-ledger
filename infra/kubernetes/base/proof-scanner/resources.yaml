@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proof-scanner
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: proof-scanner
+  template:
+    metadata:
+      labels:
+        app: proof-scanner
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: proof-scanner
+          image: clamav/clamav-debian:1.5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3310
+              name: tcp
+          readinessProbe:
+            tcpSocket:
+              port: 3310
+            periodSeconds: 10
+          startupProbe:
+            tcpSocket:
+              port: 3310
+            failureThreshold: 60
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 1Gi
+            limits:
+              memory: 3Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: proof-scanner
+spec:
+  selector:
+    app: proof-scanner
+  ports:
+    - port: 3310
+      targetPort: 3310

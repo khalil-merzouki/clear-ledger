@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: clearledger
+resources:
+  - namespace.yaml
+  - service-account.yaml
+  - server/resources.yaml
+  - worker/resources.yaml
+  - view/resources.yaml
+  - demo/resources.yaml
+  - proof-scanner/resources.yaml

@@ -8,7 +8,7 @@ import { redisConnection } from '../config'
 import { createBankProvider } from '../open-banking/plaid'
 import { BankSync } from '../open-banking/sync'
 import {
-  migrateIdentity,
+  initializeIdentitySchema,
   openIdentityDatabase,
   type IdentityDatabase,
 } from '../user-management/database'
@@ -116,7 +116,7 @@ export async function handleInvestigationJob(
 
 export async function startDepositWorker() {
   const db = openIdentityDatabase()
-  await migrateIdentity(db)
+  await initializeIdentitySchema(db)
   const queue = new Queue(queueName, { connection: redisConnection() })
   const investigationQueue = new Queue(investigationQueueName, {
     connection: redisConnection(),

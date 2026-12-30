@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => {
     host: process.env.DEMO_HOST || '127.0.0.1',
     port,
     strictPort: true,
+    allowedHosts: process.env.DEMO_PUBLIC_HOST
+      ? [process.env.DEMO_PUBLIC_HOST]
+      : [],
   }
   return {
     plugins: [react(), demoApi(loadEnv(mode, process.cwd(), 'DEMO_'), port)],

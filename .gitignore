@@ -9,3 +9,13 @@ coverage/
 test-results/
 .test-build/
 run/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+backend.local.hcl
+infra/kubernetes/generated/
+infra/terraform/environments/staging/backend.hcl
+infra/terraform/environments/production/backend.hcl

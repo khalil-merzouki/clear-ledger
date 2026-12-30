@@ -113,3 +113,23 @@ test('uses default and overridden process addresses', async () => {
     })
   }
 })
+
+test('supports authenticated TLS Redis and validates connection settings', () => {
+  expect(
+    redisConnection({
+      REDIS_HOST: 'cache.example',
+      REDIS_PORT: '6380',
+      REDIS_USERNAME: 'default',
+      REDIS_PASSWORD: 'local-test',
+      REDIS_TLS: 'true',
+    }),
+  ).toEqual({
+    host: 'cache.example',
+    port: 6380,
+    username: 'default',
+    password: 'local-test',
+    tls: { rejectUnauthorized: true },
+  })
+  expect(() => redisConnection({ REDIS_PORT: 'invalid' })).toThrow('REDIS_PORT')
+  expect(() => redisConnection({ REDIS_TLS: 'invalid' })).toThrow('REDIS_TLS')
+})
