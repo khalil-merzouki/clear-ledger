@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common'
 import {
-  migrateIdentity,
+  initializeIdentitySchema,
   openIdentityDatabase,
   transaction,
   type IdentityDatabase,
@@ -53,7 +53,7 @@ export async function provisionFirstAdmin(
 async function provisionDemo() {
   const pool = openIdentityDatabase()
   try {
-    await migrateIdentity(pool)
+    await initializeIdentitySchema(pool)
     const link = await provisionFirstAdmin(
       pool,
       { slug: 'northstar-demo', name: 'Northstar Commerce' },

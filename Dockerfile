@@ -26,3 +26,15 @@ COPY apps/clear-ledger-demo apps/clear-ledger-demo
 RUN pnpm --filter clear-ledger-demo build
 WORKDIR /workspace/apps/clear-ledger-demo
 CMD ["pnpm", "start", "--", "--host", "0.0.0.0"]
+
+FROM golang:1.25-bookworm AS goose-build
+RUN GOBIN=/out go install github.com/pressly/goose/v3/cmd/goose@v3.26.0
+
+FROM debian:bookworm-slim AS migrations
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=goose-build /out/goose /usr/local/bin/goose
+COPY apps/clear-ledger-server/migrations /migrations
+ENV GOOSE_DRIVER=postgres GOOSE_MIGRATION_DIR=/migrations
+USER 65532:65532
+ENTRYPOINT ["goose"]
+CMD ["up"]

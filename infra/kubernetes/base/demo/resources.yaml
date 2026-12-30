@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: demo
+  template:
+    metadata:
+      labels:
+        app: demo
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: demo
+          image: clearledger-demo:unconfigured
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: clearledger-config
+            - secretRef:
+                name: clearledger-demo
+          env:
+            - name: DEMO_HOST
+              value: '0.0.0.0'
+            - name: DEMO_LEDGER_URL
+              value: http://server:3000
+          ports:
+            - containerPort: 4180
+              name: http
+          readinessProbe:
+            tcpSocket:
+              port: 4180
+            periodSeconds: 10
+          startupProbe:
+            tcpSocket:
+              port: 4180
+            failureThreshold: 30
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo
+spec:
+  selector:
+    app: demo
+  ports:
+    - port: 4180
+      targetPort: 4180

@@ -1,0 +1,26 @@
+name: clearledger-floci
+services:
+  floci:
+    image: ${FLOCI_IMAGE:-floci/floci:2.7.0}
+    ports:
+      - '127.0.0.1:4566:4566'
+    environment:
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+      FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE: 'true'
+      FLOCI_SERVICES_EKS_ECR_REGISTRY_MIRROR: 'true'
+      FLOCI_SERVICES_EKS_MOCK: 'false'
+      FLOCI_SERVICES_EKS_ENDPOINT_MODE: host
+      FLOCI_SERVICES_ECR_URI_STYLE: path
+      FLOCI_DOCKER_NETWORK: clearledger-floci-network
+      FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS: 127.0.0.1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/app/data
+    networks:
+      - floci
+networks:
+  floci:
+    name: clearledger-floci-network
+volumes:
+  data:

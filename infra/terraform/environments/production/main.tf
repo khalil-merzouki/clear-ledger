@@ -1,0 +1,21 @@
+module "stack" {
+  source                    = "../../modules/stack"
+  name                      = "clearledger-production"
+  account_id                = var.account_id
+  region                    = var.region
+  cidr                      = "10.20.0.0/16"
+  local                     = false
+  production                = true
+  nat_count                 = 2
+  instance_type             = "t3.large"
+  desired                   = 2
+  maximum                   = 4
+  kubernetes_version        = var.kubernetes_version
+  db_class                  = "db.t4g.medium"
+  cache_type                = "cache.t4g.medium"
+  backup_days               = 14
+  public_access_cidrs       = var.public_access_cidrs
+  redis_auth_token          = var.redis_auth_token
+  redis_auth_token_version  = var.redis_auth_token_version
+  load_balancer_policy_json = file(var.load_balancer_policy_path)
+}
