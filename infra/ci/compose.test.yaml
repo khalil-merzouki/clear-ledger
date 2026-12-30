@@ -1,0 +1,18 @@
+services:
+  server:
+    image: clearledger-ci/server:tested
+    environment:
+      DATABASE_MIGRATION_MODE: external
+      AUTH_CODE_SECRET: ci-only-do-not-use-outside-tests-123456
+  worker:
+    image: clearledger-ci/server:tested
+    environment:
+      DATABASE_MIGRATION_MODE: external
+  view:
+    image: clearledger-ci/view:tested
+  demo:
+    image: clearledger-ci/demo:tested
+  migrations:
+    image: clearledger-ci/migrations:tested
+    environment:
+      GOOSE_DBSTRING: postgres://clearledger:clearledger_local@postgres:5432/clearledger?sslmode=disable

@@ -1,0 +1,120 @@
+name: CI
+on:
+  pull_request:
+    branches: [local-dev, main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [server, view, demo, migrations]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build ARM64 image
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          docker build --platform linux/arm64 --target "$TARGET" --tag "clearledger-ci/$TARGET:tested" .
+          docker save "clearledger-ci/$TARGET:tested" | gzip -1 > "$TARGET.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-${{ matrix.target }}
+          path: ${{ matrix.target }}.tar.gz
+          overwrite: true
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+  test:
+    name: Application tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm install --global pnpm@12.3.4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check && pnpm lint && pnpm typecheck && pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test
+  infrastructure:
+    name: Infrastructure validation
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+      - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede
+        with:
+          version: 'v1.35.0'
+      - run: |
+          terraform fmt -check -recursive infra/terraform
+          for env in local staging production; do
+            terraform -chdir="infra/terraform/environments/$env" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="infra/terraform/environments/$env" validate
+          done
+          for overlay in infra/kubernetes/overlays/* infra/kubernetes/secrets/overlays/*; do kubectl kustomize "$overlay" >/dev/null; done
+          find infra -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          bash infra/scripts/tests/k3s-container.sh
+          bash infra/ci/tests/terraform-guard.sh
+  container-test:
+    name: Container integration tests
+    needs: [test, infrastructure]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+      - run: |
+          for target in server view demo migrations; do gzip -dc "$RUNNER_TEMP/images/$target.tar.gz" | docker load; done
+          bash infra/ci/scripts/test-images.sh
+  security:
+    name: Security gates
+    needs: container-test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+      - run: bash infra/ci/scripts/security.sh "$RUNNER_TEMP/images"
+  required:
+    name: CI required
+    if: ${{ always() }}
+    needs: [build, test, infrastructure, container-test, security]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All required jobs passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

@@ -1,0 +1,127 @@
+name: Deploy local
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: ClearLedger local-dev commit
+        required: true
+        type: string
+      source_run:
+        description: Successful Local CD workflow run ID
+        required: true
+        type: string
+      source_attempt:
+        description: Workflow run attempt
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: clearledger-local
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      refs: ${{ steps.verify.outputs.refs }}
+      sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        id: source
+        with:
+          app-id: ${{ vars.DEPLOY_APP_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: clear-ledger
+          permission-actions: read
+          permission-contents: read
+          permission-statuses: write
+      - name: Authenticate to GHCR for public image verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Validate source and verify published digests
+        id: verify
+        env:
+          GH_TOKEN: ${{ steps.source.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          SOURCE_REPO: ${{ github.repository_owner }}/clear-ledger
+        run: bash scripts/verify-artifacts.sh
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        id: runner
+        with:
+          app-id: ${{ vars.DEPLOY_APP_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: clear-ledger-deploy
+          permission-administration: read
+      - name: Fail early if the local runner is offline
+        env:
+          GH_TOKEN: ${{ steps.runner.outputs.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners" --jq '.runners[]' | \
+            jq -se 'any(.[]; .status == "online" and .os == "Linux" and any(.labels[]; .name == "clearledger-local"))' \
+            || { echo 'Local runner offline. Start Lima and retry this workflow.' >&2; exit 1; }
+  deploy:
+    needs: preflight
+    runs-on: [self-hosted, Linux, ARM64, clearledger-local]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: orchestration
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository_owner }}/clear-ledger
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+          path: source
+      - name: Provision, promote and deploy
+        env:
+          SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
+          VERIFIED_REFS: ${{ needs.preflight.outputs.refs }}
+          CLEARLEDGER_RUN_DIR: /var/lib/clearledger/run
+        run: bash orchestration/scripts/deploy.sh source
+  report:
+    if: ${{ always() }}
+    needs: [preflight, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        id: app
+        with:
+          app-id: ${{ vars.DEPLOY_APP_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: clear-ledger
+          permission-statuses: write
+          permission-contents: read
+          permission-actions: read
+      - name: Report deployment outcome
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          SOURCE_REPO: ${{ github.repository_owner }}/clear-ledger
+          RESULT: ${{ needs.deploy.result }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_ATTEMPT" =~ ^[0-9]+$ ]]
+          # Do not let arbitrary dispatch input write statuses to unrelated commits.
+          gh api "repos/$SOURCE_REPO/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_SHA" --arg attempt "$SOURCE_ATTEMPT" \
+            '.head_sha == $sha and .event == "push" and .head_branch == "local-dev" and .path == ".github/workflows/local-cd.yml" and (.run_attempt | tostring) == $attempt' >/dev/null
+          state=failure
+          if [[ "$RESULT" == success ]]; then state=success; fi
+          gh api --method POST "repos/$SOURCE_REPO/statuses/$SOURCE_SHA" -f state="$state" -f context=local/deployment -f description="Local deployment: $RESULT" >/dev/null

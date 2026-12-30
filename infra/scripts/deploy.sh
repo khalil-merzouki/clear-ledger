@@ -9,7 +9,32 @@ lock="$RUN_DIR/deploy.lock"
 mkdir "$lock" || { echo 'Another deployment may be running. Do not remove the lock until verified.' >&2; exit 1; }
 trap 'rmdir "$lock"' EXIT
 generated=$(mktemp -d "$RUN_DIR/render.XXXXXX")
-trap 'rm -rf "$generated"; rmdir "$lock"' EXIT
+rollout_started=false
+rollback_and_cleanup() {
+  local status=$1
+  trap - EXIT
+  set +e
+  if [[ $status != 0 && $rollout_started == true ]]; then
+    if [[ -s "$RUN_DIR/last-good.yaml" ]]; then
+      echo 'Deployment failed; restoring last verified application manifests.' >&2
+      if k apply -f "$RUN_DIR/last-good.yaml" && k -n clearledger rollout restart deployment/server deployment/worker deployment/demo; then
+        local service
+        for service in server worker view demo proof-scanner mailpit; do
+          k -n clearledger rollout status "deployment/$service" --timeout=300s || { echo 'Rollback rollout failed; manual intervention required.' >&2; break; }
+        done
+        "$ROOT/infra/scripts/validate.sh" || echo 'Rollback health verification failed; manual intervention required.' >&2
+      else
+        echo 'Rollback apply failed; manual intervention required.' >&2
+      fi
+    else
+      echo 'First deployment failed; no prior healthy release to restore.' >&2
+    fi
+  fi
+  rm -rf "$generated"
+  rmdir "$lock"
+  exit "$status"
+}
+trap 'rollback_and_cleanup "$?"' EXIT
 cp -R "$ROOT/infra/kubernetes/base" "$ROOT/infra/kubernetes/overlays" "$generated/"
 mkdir -p "$generated/release" "$generated/migration-release"
 image_entry() {
@@ -34,10 +59,16 @@ if ! k -n clearledger wait --for=condition=complete job/clearledger-migrations -
   k -n clearledger logs job/clearledger-migrations || true
   exit 1
 fi
-k apply -k "$generated/release"
+k kustomize "$generated/release" > "$generated/application.yaml"
+rollout_started=true
+k apply -f "$generated/application.yaml"
 # Environment variables sourced from ConfigMaps and Secrets require a pod restart.
 k -n clearledger rollout restart deployment/server deployment/worker deployment/demo
 for service in server worker view demo proof-scanner mailpit; do
   k -n clearledger rollout status "deployment/$service" --timeout=600s
 done
 "$ROOT/infra/scripts/validate.sh"
+
+# Only replace the last-known-good manifest after every smoke check has succeeded.
+cp "$generated/application.yaml" "$RUN_DIR/last-good.yaml.tmp"
+mv "$RUN_DIR/last-good.yaml.tmp" "$RUN_DIR/last-good.yaml"

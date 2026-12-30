@@ -1,0 +1,85 @@
+name: Local CD
+on:
+  push:
+    branches: [local-dev]
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  publish:
+    needs: ci
+    name: Publish tested images
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [server, view, demo, migrations]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: image-${{ matrix.target }}
+          path: ${{ runner.temp }}/images
+      - name: Publish exact tested image
+        id: image
+        env:
+          TARGET: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gzip -dc "$RUNNER_TEMP/images/$TARGET.tar.gz" | docker load
+          name="ghcr.io/${GITHUB_REPOSITORY,,}/$TARGET"
+          tag="$name:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "clearledger-ci/$TARGET:tested" "$tag"
+          docker push "$tag"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -er '.digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/refs"
+          printf '%s@%s\n' "$name" "$digest" > "$RUNNER_TEMP/refs/$TARGET.txt"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ref-${{ matrix.target }}
+          path: ${{ runner.temp }}/refs/${{ matrix.target }}.txt
+          overwrite: true
+          retention-days: 7
+  dispatch:
+    name: Request local deployment
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: local-dispatch
+    permissions:
+      contents: read
+    steps:
+      - name: Check deployment is enabled
+        if: ${{ vars.LOCAL_CD_ENABLED != 'true' }}
+        run: echo 'Deployment is disabled until private repository, app and runner are configured.'
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        if: ${{ vars.LOCAL_CD_ENABLED == 'true' }}
+        id: app
+        with:
+          app-id: ${{ vars.DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: clear-ledger-deploy
+          permission-actions: write
+      - name: Dispatch private workflow
+        if: ${{ vars.LOCAL_CD_ENABLED == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh workflow run deploy-local.yml -R "$GITHUB_REPOSITORY_OWNER/clear-ledger-deploy" --ref main \
+            -f source_sha="$GITHUB_SHA" -f source_run="$GITHUB_RUN_ID" -f source_attempt="$GITHUB_RUN_ATTEMPT"

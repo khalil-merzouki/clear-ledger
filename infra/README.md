@@ -126,7 +126,7 @@ The AWS roots require actual distinct account IDs, restricted administrator CIDR
 5. Build each Docker target (`server`, `view`, `demo`, `migrations`) once using the cloud node architecture (AMD64 or a multi-architecture manifest). Tag with commit SHA and release version, store in ECR, and promote the same digest to the production registry (verify digest in the target account). The local script is not a cloud release pipeline. In a release Kustomization reference the environment overlay and set `images` for `clearledger-server`, `clearledger-view`, `clearledger-demo`, each as `{name, newName, digest}`. Use another release Kustomization referencing `kubernetes/overlays/cloud-migrations` with `clearledger-migrations` image digest. Do not apply a placeholder image or certificate ARN.
 6. Run and wait for the migration Job before the application rollout. If the Job fails, stop. Apply the release overlay, wait for deployments, test readiness and queue/storage connectivity, then enable traffic. Secret/config changes require a pod rollout because they are injected as environment variables. Production backups, S3 noncurrent version retention/deletion policy, alerting, cost budgets, fault recovery, database user grants, TLS and scaling must be verified before public use.
 
-No AWS deployment, DNS configuration, CI/CD workflow or real cloud secrets are performed by this branch. Those are follow-up phases.
+No AWS deployment, DNS configuration or real cloud secrets are performed by this branch. The local CI/CD setup is described in [CI/CD](../docs/ci-cd.md).
 
 ## Validation and references
 

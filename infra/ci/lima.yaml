@@ -1,0 +1,42 @@
+minimumLimaVersion: 2.0.0
+# Import only the image template, not the default host-home mount.
+base:
+  - template:_images/ubuntu-24.04
+arch: aarch64
+vmType: vz
+cpus: 6
+memory: 10GiB
+disk: 80GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+ssh:
+  loadDotSSHPubKeys: false
+# Only selected loopback application ports are forwarded; no host Docker socket.
+portForwards:
+  - guestPort: 8080
+    hostPort: 8080
+    hostIP: 127.0.0.1
+  - guestPort: 4180
+    hostPort: 4180
+    hostIP: 127.0.0.1
+  - guestPort: 8025
+    hostPort: 8025
+    hostIP: 127.0.0.1
+  - guestPortRange: [1, 65535]
+    ignore: true
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -euxo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y docker.io docker-compose-v2 jq skopeo curl unzip git ca-certificates openssl
+      systemctl enable --now docker
+      # Dedicated runner account, not the default Lima administrator.
+      id clearledger-runner >/dev/null 2>&1 || useradd --create-home --shell /bin/bash clearledger-runner
+      usermod -aG docker clearledger-runner
+      install -d -m 0700 -o clearledger-runner -g clearledger-runner /var/lib/clearledger/run
+      install -m 0644 /dev/null /etc/clearledger-local-runner

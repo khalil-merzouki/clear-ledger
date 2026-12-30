@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 TF_DIR="$ROOT/infra/terraform/environments/local"
 COMPOSE="$ROOT/infra/floci/compose.yaml"
-RUN_DIR="$ROOT/run/floci"
+RUN_DIR=${CLEARLEDGER_RUN_DIR:-"$ROOT/run/floci"}
+[[ "$RUN_DIR" == /* ]] || { echo 'Local run directory must be absolute.' >&2; exit 1; }
 mkdir -p "$RUN_DIR"
 chmod 700 "$RUN_DIR"
 export KUBECONFIG="$RUN_DIR/kubeconfig"
