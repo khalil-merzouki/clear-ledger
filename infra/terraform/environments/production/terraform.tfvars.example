@@ -1,5 +1,0 @@
-account_id = "REPLACE_WITH_12_DIGIT_ACCOUNT_ID"
-public_access_cidrs = ["REPLACE_WITH_ADMIN_CIDR"]
-# Provide TF_VAR_redis_auth_token securely via environment (not a tfvars file).
-
-load_balancer_policy_path = "REPLACE_WITH_PATH_TO_OFFICIAL_POLICY_JSON"

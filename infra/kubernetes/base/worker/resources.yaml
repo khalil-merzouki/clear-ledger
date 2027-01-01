@@ -13,6 +13,7 @@ spec:
         app: worker
     spec:
       serviceAccountName: app
+      automountServiceAccountToken: false
       containers:
         - name: worker
           image: clearledger-server:unconfigured

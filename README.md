@@ -163,4 +163,4 @@ Open [the interactive demo](http://localhost:8080/demo) to explore example depos
 
 ## Infrastructure deployment
 
-See [the Terraform, Floci and Kubernetes infrastructure guide](infra/README.md) for the local EKS-based deployment and staging/production configuration. The existing Docker Compose workflow remains available.
+See [the ephemeral AWS sandbox and Kubernetes guide](infra/README.md) and [command reference](infra/COMMANDS.md). Docker Compose remains the daily local workflow.

@@ -1,5 +1,0 @@
-bucket = "REPLACE-production-state-bucket"
-key = "infrastructure/terraform.tfstate"
-region = "eu-west-3"
-encrypt = true
-use_lockfile = true

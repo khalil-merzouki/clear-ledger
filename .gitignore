@@ -17,5 +17,3 @@ run/
 !*.tfvars.example
 backend.local.hcl
 infra/kubernetes/generated/
-infra/terraform/environments/staging/backend.hcl
-infra/terraform/environments/production/backend.hcl

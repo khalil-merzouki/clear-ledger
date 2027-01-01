@@ -1,0 +1,21 @@
+apiVersion: elbv2.k8s.aws/v1beta1
+kind: TargetGroupBinding
+metadata:
+  name: view
+spec:
+  targetGroupName: clearledger-sandbox-view
+  targetType: ip
+  serviceRef:
+    name: view
+    port: 80
+---
+apiVersion: elbv2.k8s.aws/v1beta1
+kind: TargetGroupBinding
+metadata:
+  name: demo
+spec:
+  targetGroupName: clearledger-sandbox-demo
+  targetType: ip
+  serviceRef:
+    name: demo
+    port: 4180
