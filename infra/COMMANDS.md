@@ -153,7 +153,7 @@ kubectl --context clearledger-sandbox -n clearledger create configmap clearledge
   --from-literal=HOST=0.0.0.0 --from-literal=NODE_ENV=production \
   --from-literal=APP_ORIGIN="$VIEW_URL" --from-literal=DEMO_PUBLIC_HOST="${DEMO_URL#https://}" \
   --from-literal=DATABASE_MIGRATION_MODE=external --from-literal=DEPOSIT_SIMULATION=false \
-  --from-literal=REDIS_HOST=redis --from-literal=REDIS_TLS=false \
+  --from-literal=REDIS_HOST=redis --from-literal=REDIS_PORT=6379 --from-literal=REDIS_TLS=false \
   --from-literal=AWS_REGION="$AWS_REGION" --from-literal=AWS_EC2_METADATA_DISABLED=true \
   --from-literal=PROOF_S3_ENDPOINT=http://proof-storage:8333 --from-literal=PROOF_S3_BUCKET=clearledger-proofs \
   --from-literal=PROOF_SCANNER_HOST=proof-scanner --from-literal=PROOF_AI_PROVIDER=openai \
@@ -264,7 +264,10 @@ for target in server view demo migrations; do
   docker build --target "$target" -t "clearledger-$target:$TAG" . || exit 1
   k3d image import "clearledger-$target:$TAG" -c clearledger-local || exit 1
 done
+docker exec k3d-clearledger-local-server-0 crictl images | grep clearledger
 ```
+
+Verify all four tags are present on the k3d node before applying any workloads. If a Job reports `ImagePullBackOff` or `DeadlineExceeded`, inspect its events, import the missing image and delete/recreate only the failed Job; do not delete the database or PVCs.
 
 Prepare the JSON secret files as in section 6, in a **separate** directory named `run/local-secrets`, using independent synthetic local values (do not reuse AWS sandbox credentials). For local testing, omit paid integration keys. Instead of uploading to AWS or installing ESO, pipe them directly to Kubernetes as Secret stringData; no credentials appear on the command line.
 
@@ -279,7 +282,7 @@ done
 kubectl --context k3d-clearledger-local -n clearledger create configmap clearledger-config \
   --from-literal=HOST=0.0.0.0 --from-literal=APP_ORIGIN=http://localhost:8080 \
   --from-literal=DATABASE_MIGRATION_MODE=external --from-literal=DEPOSIT_SIMULATION=true \
-  --from-literal=REDIS_HOST=redis --from-literal=REDIS_TLS=false \
+  --from-literal=REDIS_HOST=redis --from-literal=REDIS_PORT=6379 --from-literal=REDIS_TLS=false \
   --from-literal=AWS_REGION=eu-west-3 --from-literal=AWS_EC2_METADATA_DISABLED=true \
   --from-literal=PROOF_S3_ENDPOINT=http://proof-storage:8333 --from-literal=PROOF_S3_BUCKET=clearledger-proofs \
   --from-literal=PROOF_SCANNER_HOST=proof-scanner --from-literal=PROOF_AI_PROVIDER=simulator \
@@ -308,7 +311,108 @@ kubectl --context k3d-clearledger-local -n clearledger port-forward svc/view 808
 # Separate terminals, same context:
 kubectl --context k3d-clearledger-local -n clearledger port-forward svc/demo 4180:4180
 kubectl --context k3d-clearledger-local -n clearledger port-forward svc/mailpit 8025:8025
-# When finished, Ctrl-C the forwards, then:
+```
+
+In separate terminals, check the API and test the frontend:
+
+```bash
+curl -fsS http://localhost:8080/api/health
+kubectl --context k3d-clearledger-local -n clearledger get pods,pvc,jobs
+```
+
+### Configure the merchant demo locally
+
+For a fresh database, provision the example administrator:
+
+```bash
+kubectl --context k3d-clearledger-local -n clearledger exec deployment/server -- pnpm provision:demo
+```
+
+Open Mailpit at http://localhost:8025 and follow the activation email for `admin@northstar.example`. Sign in at http://localhost:8080. Under **Merchant settings**, create a merchant API key with Create deposits and Read deposits permissions. Only use a test merchant and synthetic receiving accounts.
+
+Enter the key locally without printing it or recording it in your shell history:
+
+```bash
+(
+  set -e
+  umask 077
+  printf 'Enter merchant API key: '
+  IFS= read -rs DEMO_API_KEY
+  printf '\n'
+  export DEMO_API_KEY
+  jq -e -n 'env.DEMO_API_KEY | test("^cl_[A-Za-z0-9_-]{43}$")' >/dev/null
+  jq '.DEMO_MERCHANTS = ([{
+    id: "northstar", name: "Northstar Commerce", apiKey: env.DEMO_API_KEY
+  }] | tojson)' run/local-secrets/demo.json > run/local-secrets/demo.json.tmp
+  mv run/local-secrets/demo.json.tmp run/local-secrets/demo.json
+)
+```
+
+Apply the updated demo Secret and restart only the demo deployment:
+
+```bash
+jq '{apiVersion:"v1",kind:"Secret",metadata:{name:"clearledger-demo",namespace:"clearledger"},type:"Opaque",stringData:.}' \
+  run/local-secrets/demo.json | kubectl --context k3d-clearledger-local apply -f -
+kubectl --context k3d-clearledger-local -n clearledger rollout restart deployment/demo
+kubectl --context k3d-clearledger-local -n clearledger rollout status deployment/demo --timeout=300s
+```
+
+Open http://localhost:4180 to test the merchant. For the AWS demo, use a separate sandbox merchant key in the AWS Secrets Manager demo secret's `DEMO_MERCHANTS` JSON string instead. Do not copy local keys to AWS.
+
+### Enable Plaid Sandbox for the local merchant demo
+
+The Plaid bridge is only available in simulation mode (`DEPOSIT_SIMULATION=true`); leave it disabled in the publicly accessible AWS deployment. For the local test, obtain your Sandbox credentials from the Plaid Dashboard and allow the redirect URI `http://localhost:8080/merchant-settings`. The bridge secret must be identical in both application secrets. Preserve the existing encryption key if one already exists; rotating it would prevent access to stored encrypted tokens.
+
+```bash
+(
+  set -e
+  umask 077
+  printf 'Plaid Client ID: '
+  IFS= read -rs PLAID_CLIENT_ID
+  printf '\nPlaid Sandbox Secret: '
+  IFS= read -rs PLAID_SANDBOX_SECRET
+  printf '\n'
+  test -n "$PLAID_CLIENT_ID" && test -n "$PLAID_SANDBOX_SECRET" || exit 1
+  export PLAID_CLIENT_ID PLAID_SANDBOX_SECRET
+  BRIDGE_SECRET=$(openssl rand -hex 32)
+  ENCRYPTION_KEY=$(jq -r '.OPEN_BANKING_ENCRYPTION_KEY // empty' run/local-secrets/app.json)
+  if [ -z "$ENCRYPTION_KEY" ]; then
+    ENCRYPTION_KEY=$(openssl rand -base64 32)
+  fi
+  export BRIDGE_SECRET ENCRYPTION_KEY
+  jq '. + {
+    PLAID_CLIENT_ID: env.PLAID_CLIENT_ID,
+    PLAID_SANDBOX_SECRET: env.PLAID_SANDBOX_SECRET,
+    PLAID_DEMO_BRIDGE_SECRET: env.BRIDGE_SECRET,
+    OPEN_BANKING_ENCRYPTION_KEY: env.ENCRYPTION_KEY
+  }' run/local-secrets/app.json > run/local-secrets/app.json.tmp
+  jq '.DEMO_BRIDGE_SECRET = env.BRIDGE_SECRET' run/local-secrets/demo.json > run/local-secrets/demo.json.tmp
+  mv run/local-secrets/app.json.tmp run/local-secrets/app.json
+  mv run/local-secrets/demo.json.tmp run/local-secrets/demo.json
+)
+for name in app demo; do
+  jq --arg name "clearledger-$name" '{apiVersion:"v1",kind:"Secret",metadata:{name:$name,namespace:"clearledger"},type:"Opaque",stringData:.}' \
+    "run/local-secrets/$name.json" | kubectl --context k3d-clearledger-local apply -f - || exit 1
+done
+kubectl --context k3d-clearledger-local -n clearledger rollout restart deployment/server deployment/worker deployment/demo
+for app in server worker demo; do
+  kubectl --context k3d-clearledger-local -n clearledger rollout status deployment/"$app" --timeout=300s || exit 1
+done
+```
+
+Configure a synthetic Spanish EUR receiving account in Merchant settings. For the full Plaid test workflow, see [the development guide](../docs/development.md#run-the-testing-app). No rebuild or migration is needed for these secret changes.
+
+If a server or worker reports `REDIS_PORT must be a valid TCP port`, verify the ConfigMap contains the numeric port, not a Kubernetes-generated service URL. The base disables service links for both deployments; for an already-running older configuration, patch the ConfigMap then restart the affected deployments:
+
+```bash
+kubectl --context k3d-clearledger-local -n clearledger patch configmap clearledger-config \
+  --type merge -p '{"data":{"REDIS_PORT":"6379"}}'
+kubectl --context k3d-clearledger-local -n clearledger rollout restart deployment/server deployment/worker
+```
+
+After testing, stop the port forwards with Ctrl-C. Destroy the local cluster only when you no longer need its data:
+
+```bash
 k3d cluster delete clearledger-local
 ```
 
