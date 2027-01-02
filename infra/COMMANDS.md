@@ -269,16 +269,72 @@ docker exec k3d-clearledger-local-server-0 crictl images | grep clearledger
 
 Verify all four tags are present on the k3d node before applying any workloads. If a Job reports `ImagePullBackOff` or `DeadlineExceeded`, inspect its events, import the missing image and delete/recreate only the failed Job; do not delete the database or PVCs.
 
-Prepare the JSON secret files as in section 6, in a **separate** directory named `run/local-secrets`, using independent synthetic local values (do not reuse AWS sandbox credentials). For local testing, omit paid integration keys. Instead of uploading to AWS or installing ESO, pipe them directly to Kubernetes as Secret stringData; no credentials appear on the command line.
+For local k3d, use three private environment files in the ignored directory `run/local-secrets`. The AWS path in section 6 continues to use JSON and AWS Secrets Manager. Kubernetes does not inherit your shell environment automatically.
+
+For a **new** local sandbox, copy the templates once (do not overwrite existing credentials):
 
 ```bash
-# Create run/local-secrets and copy/edit the three example JSON documents first.
+umask 077
+mkdir -p run/local-secrets
 for name in app demo dependencies; do
-  jq -e 'type == "object" and all(.[]; type == "string" and (startswith("REPLACE_") | not))' \
-    "run/local-secrets/$name.json" >/dev/null || exit 1
-  jq --arg name "clearledger-$name" '{apiVersion:"v1",kind:"Secret",metadata:{name:$name,namespace:"clearledger"},type:"Opaque",stringData:.}' \
-    "run/local-secrets/$name.json" | kubectl --context k3d-clearledger-local apply -f - || exit 1
+  if [ ! -e "run/local-secrets/$name.env" ]; then
+    cp "infra/kubernetes/secrets/examples/$name.env.example" "run/local-secrets/$name.env"
+  fi
+  chmod 600 "run/local-secrets/$name.env"
 done
+```
+
+Open the three private files in your editor and replace the placeholders:
+
+- `dependencies.env`: PostgreSQL, Redis and SeaweedFS passwords/keys.
+- `app.env`: the matching password in `DATABASE_URL`, Redis and SeaweedFS credentials, auth secret and optional integrations.
+- `demo.env`: optional demo merchant profiles and bridge secret.
+
+Generate independent random values with `openssl rand -hex 32`; keep the database password URL-safe and identical to the password used by PostgreSQL. Reuse an existing encryption key and passwords for persistent data. For kubectl env files use literal `KEY=value` lines, without shell `export` statements, variable substitutions or enclosing quotes. Keep JSON values such as `DEMO_MERCHANTS` on a single line. Do not source these files into your shell.
+
+If you already have local JSON secret files from an earlier revision, convert them once without regenerating credentials or overwriting existing env files:
+
+```bash
+(
+  set -e
+  umask 077
+  for name in app demo dependencies; do
+    if [ -e "run/local-secrets/$name.env" ]; then
+      echo "$name.env already exists; skipping"
+      continue
+    fi
+    jq -e 'type == "object" and all(.[]; type == "string" and (test("[\r\n]") | not))' \
+      "run/local-secrets/$name.json" >/dev/null
+    jq -r 'to_entries[] | "\(.key)=\(.value)"' "run/local-secrets/$name.json" \
+      > "run/local-secrets/$name.env"
+    chmod 600 "run/local-secrets/$name.env"
+  done
+)
+```
+
+Keep the old JSON files until you have verified the env files and working deployment. Remove redundant local copies afterwards if no longer needed. Do not use any of these files for AWS.
+
+Create or update the three Secrets using the env files. The generated manifest is piped directly to Kubernetes, not printed or saved. Confirm that there are no remaining `REPLACE_` placeholders before applying.
+
+```bash
+(
+  set -e
+  set -o pipefail
+  for name in app demo dependencies; do
+    if grep -q '=REPLACE_' "run/local-secrets/$name.env"; then
+      echo "Replace the placeholders in $name.env first"
+      exit 1
+    fi
+    kubectl --context k3d-clearledger-local -n clearledger create secret generic "clearledger-$name" \
+      --from-env-file="run/local-secrets/$name.env" --dry-run=client -o yaml | \
+      kubectl --context k3d-clearledger-local apply -f -
+  done
+)
+```
+
+Create the non-secret ConfigMap and deploy the dependencies:
+
+```bash
 kubectl --context k3d-clearledger-local -n clearledger create configmap clearledger-config \
   --from-literal=HOST=0.0.0.0 --from-literal=APP_ORIGIN=http://localhost:8080 \
   --from-literal=DATABASE_MIGRATION_MODE=external --from-literal=DEPOSIT_SIMULATION=true \
@@ -330,29 +386,18 @@ kubectl --context k3d-clearledger-local -n clearledger exec deployment/server --
 
 Open Mailpit at http://localhost:8025 and follow the activation email for `admin@northstar.example`. Sign in at http://localhost:8080. Under **Merchant settings**, create a merchant API key with Create deposits and Read deposits permissions. Only use a test merchant and synthetic receiving accounts.
 
-Enter the key locally without printing it or recording it in your shell history:
+Edit `run/local-secrets/demo.env` in your local editor. Set the merchant profile to the test key just created (the value is a single line of JSON, with no enclosing quotes):
 
-```bash
-(
-  set -e
-  umask 077
-  printf 'Enter merchant API key: '
-  IFS= read -rs DEMO_API_KEY
-  printf '\n'
-  export DEMO_API_KEY
-  jq -e -n 'env.DEMO_API_KEY | test("^cl_[A-Za-z0-9_-]{43}$")' >/dev/null
-  jq '.DEMO_MERCHANTS = ([{
-    id: "northstar", name: "Northstar Commerce", apiKey: env.DEMO_API_KEY
-  }] | tojson)' run/local-secrets/demo.json > run/local-secrets/demo.json.tmp
-  mv run/local-secrets/demo.json.tmp run/local-secrets/demo.json
-)
+```dotenv
+DEMO_MERCHANTS=[{"id":"northstar","name":"Northstar Commerce","apiKey":"REPLACE_WITH_MERCHANT_API_KEY"}]
 ```
 
 Apply the updated demo Secret and restart only the demo deployment:
 
 ```bash
-jq '{apiVersion:"v1",kind:"Secret",metadata:{name:"clearledger-demo",namespace:"clearledger"},type:"Opaque",stringData:.}' \
-  run/local-secrets/demo.json | kubectl --context k3d-clearledger-local apply -f -
+kubectl --context k3d-clearledger-local -n clearledger create secret generic clearledger-demo \
+  --from-env-file=run/local-secrets/demo.env --dry-run=client -o yaml | \
+  kubectl --context k3d-clearledger-local apply -f -
 kubectl --context k3d-clearledger-local -n clearledger rollout restart deployment/demo
 kubectl --context k3d-clearledger-local -n clearledger rollout status deployment/demo --timeout=300s
 ```
@@ -363,37 +408,31 @@ Open http://localhost:4180 to test the merchant. For the AWS demo, use a separat
 
 The Plaid bridge is only available in simulation mode (`DEPOSIT_SIMULATION=true`); leave it disabled in the publicly accessible AWS deployment. For the local test, obtain your Sandbox credentials from the Plaid Dashboard and allow the redirect URI `http://localhost:8080/merchant-settings`. The bridge secret must be identical in both application secrets. Preserve the existing encryption key if one already exists; rotating it would prevent access to stored encrypted tokens.
 
+Edit `run/local-secrets/app.env` in your local editor:
+
+```dotenv
+PLAID_CLIENT_ID=REPLACE_WITH_SANDBOX_CLIENT_ID
+PLAID_SANDBOX_SECRET=REPLACE_WITH_SANDBOX_SECRET
+PLAID_DEMO_BRIDGE_SECRET=REPLACE_WITH_BRIDGE_SECRET
+OPEN_BANKING_ENCRYPTION_KEY=REPLACE_WITH_EXISTING_OR_NEW_ENCRYPTION_KEY
+```
+
+Use `openssl rand -hex 32` to generate a bridge secret if you have never configured one, and `openssl rand -base64 32` to generate a new encryption key only if one does not already exist. In `run/local-secrets/demo.env`, set `DEMO_BRIDGE_SECRET` to the same bridge value as `PLAID_DEMO_BRIDGE_SECRET` in `app.env`. Preserve the existing `DEMO_MERCHANTS` value and all unrelated credentials.
+
 ```bash
 (
   set -e
-  umask 077
-  printf 'Plaid Client ID: '
-  IFS= read -rs PLAID_CLIENT_ID
-  printf '\nPlaid Sandbox Secret: '
-  IFS= read -rs PLAID_SANDBOX_SECRET
-  printf '\n'
-  test -n "$PLAID_CLIENT_ID" && test -n "$PLAID_SANDBOX_SECRET" || exit 1
-  export PLAID_CLIENT_ID PLAID_SANDBOX_SECRET
-  BRIDGE_SECRET=$(openssl rand -hex 32)
-  ENCRYPTION_KEY=$(jq -r '.OPEN_BANKING_ENCRYPTION_KEY // empty' run/local-secrets/app.json)
-  if [ -z "$ENCRYPTION_KEY" ]; then
-    ENCRYPTION_KEY=$(openssl rand -base64 32)
-  fi
-  export BRIDGE_SECRET ENCRYPTION_KEY
-  jq '. + {
-    PLAID_CLIENT_ID: env.PLAID_CLIENT_ID,
-    PLAID_SANDBOX_SECRET: env.PLAID_SANDBOX_SECRET,
-    PLAID_DEMO_BRIDGE_SECRET: env.BRIDGE_SECRET,
-    OPEN_BANKING_ENCRYPTION_KEY: env.ENCRYPTION_KEY
-  }' run/local-secrets/app.json > run/local-secrets/app.json.tmp
-  jq '.DEMO_BRIDGE_SECRET = env.BRIDGE_SECRET' run/local-secrets/demo.json > run/local-secrets/demo.json.tmp
-  mv run/local-secrets/app.json.tmp run/local-secrets/app.json
-  mv run/local-secrets/demo.json.tmp run/local-secrets/demo.json
+  set -o pipefail
+  for name in app demo; do
+    if grep -q '=REPLACE_' "run/local-secrets/$name.env"; then
+      echo "Replace the placeholders in $name.env first"
+      exit 1
+    fi
+    kubectl --context k3d-clearledger-local -n clearledger create secret generic "clearledger-$name" \
+      --from-env-file="run/local-secrets/$name.env" --dry-run=client -o yaml | \
+      kubectl --context k3d-clearledger-local apply -f -
+  done
 )
-for name in app demo; do
-  jq --arg name "clearledger-$name" '{apiVersion:"v1",kind:"Secret",metadata:{name:$name,namespace:"clearledger"},type:"Opaque",stringData:.}' \
-    "run/local-secrets/$name.json" | kubectl --context k3d-clearledger-local apply -f - || exit 1
-done
 kubectl --context k3d-clearledger-local -n clearledger rollout restart deployment/server deployment/worker deployment/demo
 for app in server worker demo; do
   kubectl --context k3d-clearledger-local -n clearledger rollout status deployment/"$app" --timeout=300s || exit 1
