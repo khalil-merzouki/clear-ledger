@@ -17,3 +17,6 @@
 **/coverage
 **/test-results
 **/.test-build
+
+!apps/clear-ledger-server/migrations/**
+!apps/clear-ledger-demo/server/**

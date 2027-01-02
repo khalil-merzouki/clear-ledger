@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: proof-storage
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proof-storage
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: proof-storage
+  template:
+    metadata:
+      labels:
+        app: proof-storage
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: proof-storage
+          image: chrislusf/seaweedfs:4.22
+          ports:
+            - containerPort: 8333
+          args: [mini, -dir=/data, -ip.bind=0.0.0.0]
+          env:
+            - name: S3_BUCKET
+              value: clearledger-proofs
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: clearledger-dependencies
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: clearledger-dependencies
+                  key: AWS_SECRET_ACCESS_KEY
+          readinessProbe:
+            tcpSocket:
+              port: 8333
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 768Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: proof-storage
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: proof-storage
+spec:
+  selector:
+    app: proof-storage
+  ports:
+    - port: 8333
+      targetPort: 8333

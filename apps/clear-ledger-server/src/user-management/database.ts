@@ -94,3 +94,17 @@ export async function migrateIdentity(pool: IdentityDatabase) {
     }
   })
 }
+
+/** Kubernetes runs Goose before rollout; Compose retains startup migration. */
+export async function initializeIdentitySchema(pool: IdentityDatabase) {
+  const mode = process.env.DATABASE_MIGRATION_MODE ?? 'startup'
+  if (mode === 'startup') return migrateIdentity(pool)
+  if (mode !== 'external')
+    throw new Error('DATABASE_MIGRATION_MODE must be startup or external')
+  const result = await pool.query<{ version: string }>(
+    'SELECT version FROM schema_migrations',
+  )
+  const applied = new Set(result.rows.map(({ version }) => version))
+  if (migrations.some(([version]) => !applied.has(version)))
+    throw new Error('Database migrations must be applied before startup')
+}

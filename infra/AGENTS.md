@@ -1,0 +1,3 @@
+# Infrastructure checks
+
+Use the single Terraform AWS sandbox and portable Kustomize base. Never provision real AWS resources during repository checks. Run `terraform fmt -check -recursive infra/terraform`, `terraform -chdir=infra/terraform init -backend=false`, and `terraform -chdir=infra/terraform validate`. Render the base dependencies/migrations, both overlays, AWS dependencies and external secrets with `kubectl kustomize`. Run Prettier on YAML/Markdown, `pnpm lint`, and relevant tests. If Docker and k3d are available, follow COMMANDS.md for local deployment. Never commit actual secrets, state, generated manifests or credentials.

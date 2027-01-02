@@ -160,3 +160,7 @@ docker-compose up --build -d --wait
 Open [the interactive demo](http://localhost:8080/demo) to explore example deposits and try the agent, supervisor, and admin roles. The demo uses synthetic data and simulates bank activity.
 
 [Developer guide](docs/development.md) · [Deposit API and operator workflow](docs/deposit-management.md)
+
+## Infrastructure deployment
+
+See [the ephemeral AWS sandbox and Kubernetes guide](infra/README.md) and [command reference](infra/COMMANDS.md). Docker Compose remains the daily local workflow.
